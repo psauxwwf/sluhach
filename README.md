@@ -5,7 +5,8 @@ Simple speech‑to‑text CLI tool based on [Vosk](https://alphacephei.com/vosk/
 `sluhach` records audio from your default microphone, recognizes speech locally
 using Vosk models, copies recognized text to the clipboard, and shows desktop
 notifications about recording status. It also includes simple commands to
-manage local and remote models.
+manage local and remote models and a background service that keeps a model warm
+in memory.
 
 ## Features
 
@@ -19,6 +20,46 @@ manage local and remote models.
   after 30 minutes of inactivity
 - Manage Vosk models (list, load/download, remove, show available)
 
+## Dependencies and build
+
+Build requirements (Fedora example):
+
+```bash
+sudo dnf install golang gcc pkgconf-pkg-config portaudio-devel wget unzip binutils
+```
+
+Versions are pinned where possible: Go 1.26 is used in `go.mod` and
+`Dockerfile.build` (the local toolchain may be newer).
+
+The Vosk header and shared library (`vosk_api.h`, `libvosk.so`) are not tracked
+in Git. Download them before building:
+
+```bash
+task vosk.api
+```
+
+`vosk_api.h` and `libvosk.so` are covered by `.gitignore`. If only the model
+files are needed, `task vosk.model` downloads the default models.
+
+If `portaudio` is not registered in the system pkg-config path, point
+`PKG_CONFIG_PATH` at its `.pc` file when running `go` or `task` commands.
+
+## Build and check
+
+All build and check commands are Taskfile tasks:
+
+```bash
+task check   # go vet, go fmt, go fix
+task test    # task check + go test + go test -race
+task build   # task setup, task check, build ./bin/sluhach
+task release # build the release archive in Docker
+```
+
+`task build` produces `./bin/sluhach`. The binary links dynamically against
+`libvosk.so` and `libportaudio.so`; `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler
+and linker at the repository root, and `release` packages `libvosk.so` next to
+the binary.
+
 ## Install
 
 ```bash
@@ -27,6 +68,21 @@ sudo mv libvosk.so /usr/lib/
 sudo mv sluhach /usr/local/bin
 sudo ldconfig
 ```
+
+## Configuration
+
+`sluhach` reads its runtime settings from the environment:
+
+- `XDG_SESSION_TYPE` – required desktop session type.
+- `SLUHACH_MODEL_DIR` – optional models directory. Default:
+  `~/.local/share/sluhach` (created on start).
+- `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
+  downloading models.
+
+Local models live in `~/.local/share/sluhach` by default. The background
+service stores its private socket and log in `/tmp/sluhach-<uid>/`. No secrets
+are stored in the repository; `.env.example` contains local example values and
+`.env` is ignored if you source one locally.
 
 ## Basic Usage
 
@@ -227,6 +283,19 @@ Use the `Name` from this list with `sluhach model load` to download a
 particular model.
 
 ---
+
+## Deviations from AGENTS.md
+
+- **CGO is required (`CGO_ENABLED=1`)**, so the binary is not fully static:
+  it uses cgo for `portaudio` and `libvosk` (and will use `libtranscribe` after
+  the migration). `LDFLAGS` therefore does not include `-extldflags '-static'`;
+  `-tags netgo`, `-trimpath`, `-w`, `-s`, `-buildid=` and the `GCFLAGS` from the
+  template are kept.
+- **`internal/sluhach` is the wiring package**: it assembles configuration,
+  engine, model manager, background service and the CLI command tree. Business
+  logic lives in `internal/*` and `pkg/*`.
+- **Taskfile `vosk.api`** remains until the migration to `transcribe.cpp` is
+  complete.
 
 ## Notes
 
