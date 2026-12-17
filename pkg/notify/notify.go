@@ -1,3 +1,4 @@
+// Package notify sends desktop notifications.
 package notify
 
 import (
@@ -8,13 +9,15 @@ import (
 
 const appName = "Sluhach"
 
-func Notify(title, s string, icon ...string) error {
+// Notify sends a desktop notification with the given title and text. If icon
+// is empty, a default recording icon is used.
+func Notify(title, text string, icon ...string) error {
 	if len(icon) == 0 {
 		icon = append(icon, "media-record-symbolic")
 	}
 	beeep.AppName = appName
-	if err := beeep.Notify(title, s, icon[0]); err != nil {
-		return fmt.Errorf("failed to send notification: %w", err)
+	if err := beeep.Notify(title, text, icon[0]); err != nil {
+		return fmt.Errorf("send notification: %w", err)
 	}
 	return nil
 }

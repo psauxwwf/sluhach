@@ -1,6 +1,10 @@
+// Package models discovers, downloads and manages local speech recognition
+// models.
 package models
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"sluhach/pkg/fs"
 
@@ -16,154 +21,173 @@ import (
 )
 
 const (
-	_base = "https://alphacephei.com/vosk/models"
+	defaultBaseURL = "https://alphacephei.com/vosk/models"
+	defaultTimeout = 10 * time.Minute
 )
 
+// Model describes a speech recognition model.
+type Model struct {
+	// Lang is the model language or catalog section.
+	Lang string
+	// Name is the model name.
+	Name string
+	// Size is the approximate model size from the catalog.
+	Size string
+	// Desc is a short catalog description.
+	Desc string
+	// Path is the local filesystem path for installed models.
+	Path string
+}
+
+// Manager downloads and manages speech recognition models stored in modelDir.
 type Manager struct {
 	base     string
 	modelDir string
 	client   *http.Client
 }
 
-type Model struct {
-	Lang, Name, Size, Desc string
-	Path                   string
-}
-
-func New(
-	modelDir string,
-) *Manager {
-	// стандартный http.Client по умолчанию использует системные настройки,
-	// включая переменные окружения HTTP_PROXY / HTTPS_PROXY / NO_PROXY.
-	client := &http.Client{}
-
+// New returns a Manager that stores models in modelDir and downloads them from
+// the default Vosk catalog. The default HTTP client has a 10 minute timeout and
+// honors the standard proxy environment variables.
+func New(modelDir string) *Manager {
 	return &Manager{
-		base:     _base,
+		base:     defaultBaseURL,
 		modelDir: modelDir,
-		client:   client,
+		client:   &http.Client{Timeout: defaultTimeout},
 	}
 }
 
-// Load скачивает zip‑архив модели по имени, распаковывает его в ModelDir
-// и удаляет временный файл.
-func (m *Manager) Load(model string) error {
-	// формируем URL архива
+// Load downloads the zip archive of model, extracts it into the models
+// directory and removes the temporary archive. Progress is written to progress
+// when it is non-nil and the response size is known.
+func (m *Manager) Load(ctx context.Context, model string, progress io.Writer) error {
+	if model == "" {
+		return errors.New("model name is empty")
+	}
 	url := fmt.Sprintf("%s/%s.zip", strings.TrimRight(m.base, "/"), model)
 
 	tmp, err := os.CreateTemp(m.modelDir, model+"-*.zip")
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
+		return fmt.Errorf("create temp file: %w", err)
 	}
-
-	path := tmp.Name()
+	tmpPath := tmp.Name()
+	closed := false
 	defer func() {
-		tmp.Close()
-		_ = os.Remove(path)
+		if !closed {
+			_ = tmp.Close()
+		}
+		_ = os.Remove(tmpPath)
 	}()
 
-	// создаём запрос
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("create request: %w", err)
 	}
-	// стандартные заголовки для всех запросов
 	defaultHeaders(req)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to download model: %w", err)
+		return fmt.Errorf("download model %q: %w", model, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to download model, status: %s", resp.Status)
+		return fmt.Errorf("download model %q: unexpected status %s", model, resp.Status)
 	}
 
-	if resp.ContentLength > 0 {
-		var downloaded int64
-		total := resp.ContentLength
-
-		buf := make([]byte, 32*1024)
-		for {
-			n, _err := resp.Body.Read(buf)
-			if n > 0 {
-				if _, err := tmp.Write(buf[:n]); err != nil {
-					return fmt.Errorf("failed to save model archive: %w", err)
-				}
-				downloaded += int64(n)
-				percent := float64(downloaded) * 100 / float64(total)
-				fmt.Printf("\r⬇️ downloaded: %.1f%% (%d / %d bytes)", percent, downloaded, total)
-			}
-			if _err == io.EOF {
-				break
-			}
-			if _err != nil {
-				return fmt.Errorf("failed to read response body: %w", _err)
-			}
-		}
-		fmt.Println()
-	} else {
-		// если размер неизвестен — просто копируем без процентов
-		if _, err := io.Copy(tmp, resp.Body); err != nil {
-			return fmt.Errorf("failed to save model archive: %w", err)
-		}
+	if err := copyArchive(tmp, resp, progress); err != nil {
+		return fmt.Errorf("download model %q: %w", model, err)
 	}
-
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("failed to close temp file: %w", err)
+		return fmt.Errorf("close model archive: %w", err)
 	}
+	closed = true
 
-	if err := fs.Unzip(path, m.modelDir); err != nil {
-		return fmt.Errorf("failed to unzip model: %w", err)
+	if err := fs.Unzip(tmpPath, m.modelDir); err != nil {
+		return fmt.Errorf("unzip model %q: %w", model, err)
 	}
-
 	return nil
 }
 
-func (m *Manager) Avail() ([]Model, error) {
-	// создаём запрос, чтобы можно было навесить те же заголовки
-	req, err := http.NewRequest(http.MethodGet, m.base, nil)
+func copyArchive(dst io.Writer, resp *http.Response, progress io.Writer) error {
+	if progress == nil || resp.ContentLength <= 0 {
+		if _, err := io.Copy(dst, resp.Body); err != nil {
+			return fmt.Errorf("save model archive: %w", err)
+		}
+		return nil
+	}
+
+	total := resp.ContentLength
+	buf := make([]byte, 32*1024)
+	var downloaded int64
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return fmt.Errorf("save model archive: %w", err)
+			}
+			downloaded += int64(n)
+			percent := float64(downloaded) * 100 / float64(total)
+			if _, err := fmt.Fprintf(progress, "\r⬇️ downloaded: %.1f%% (%d / %d bytes)", percent, downloaded, total); err != nil {
+				return fmt.Errorf("write progress: %w", err)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return fmt.Errorf("read response body: %w", readErr)
+		}
+	}
+	if _, err := fmt.Fprintln(progress); err != nil {
+		return fmt.Errorf("write progress: %w", err)
+	}
+	return nil
+}
+
+// Avail fetches the list of models available for download.
+func (m *Manager) Avail(ctx context.Context) ([]Model, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", err)
 	}
 	defaultHeaders(req)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch models page: %w", err)
+		return nil, fmt.Errorf("fetch models page: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return nil, fmt.Errorf("fetch models page: unexpected status %s", resp.Status)
 	}
+	return parseAvail(io.LimitReader(resp.Body, 5<<20))
+}
 
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+func parseAvail(r io.Reader) ([]Model, error) {
+	doc, err := goquery.NewDocumentFromReader(r)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse html: %w", err)
+		return nil, fmt.Errorf("parse html: %w", err)
 	}
 
 	table := doc.Find("table.table.table-bordered").First()
 	if table.Length() == 0 {
-		return nil, fmt.Errorf("models table not found")
+		return nil, errors.New("models table not found")
 	}
 
-	// получаем tbody из таблицы (если он есть)
 	tbody := table.Find("tbody")
 	if tbody.Length() == 0 {
-		return nil, fmt.Errorf("models content not found")
+		return nil, errors.New("models content not found")
 	}
 
 	var (
 		models []Model
 		lang   string
 	)
-
-	tbody.Find("tr").Each(func(i int, tr *goquery.Selection) {
-		var (
-			tds []*goquery.Selection
-		)
-		tr.Find("td").Each(func(i int, td *goquery.Selection) {
+	tbody.Find("tr").Each(func(_ int, tr *goquery.Selection) {
+		var tds []*goquery.Selection
+		tr.Find("td").Each(func(_ int, td *goquery.Selection) {
 			if strings.TrimSpace(td.Text()) == "" {
 				return
 			}
@@ -175,53 +199,58 @@ func (m *Manager) Avail() ([]Model, error) {
 			}
 			return
 		}
-		models = append(models,
-			Model{
-				Lang: strings.TrimSpace(lang),
-				Name: strings.TrimSpace(tds[0].Text()),
-				Size: strings.TrimSpace(tds[1].Text()),
-				Desc: strings.TrimSpace(tds[3].Text()),
-			},
-		)
+		models = append(models, Model{
+			Lang: strings.TrimSpace(lang),
+			Name: strings.TrimSpace(tds[0].Text()),
+			Size: strings.TrimSpace(tds[1].Text()),
+			Desc: strings.TrimSpace(tds[3].Text()),
+		})
 	})
 
 	if len(models) == 0 {
-		return nil, fmt.Errorf("not found any model")
+		return nil, errors.New("no models found")
 	}
-
 	return models, nil
 }
 
-func (m *Manager) Remove(model string) error {
-	models, err := fs.List(m.modelDir)
-	if err != nil {
-		return fmt.Errorf("failed to get models list: %w", err)
+// Remove deletes the locally installed model with the given name.
+func (m *Manager) Remove(ctx context.Context, model string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if !slices.Contains(models, model) {
-		return fmt.Errorf("model %s not exists", model)
+	installed, err := fs.List(m.modelDir)
+	if err != nil {
+		return fmt.Errorf("list models: %w", err)
+	}
+	if !slices.Contains(installed, model) {
+		return fmt.Errorf("model %q does not exist", model)
 	}
 	if err := fs.Remove(path.Join(m.modelDir, model)); err != nil {
-		return fmt.Errorf("failed to remove: %w", err)
+		return fmt.Errorf("remove model %q: %w", model, err)
 	}
 	return nil
 }
 
-func (m *Manager) List() ([]Model, error) {
-	_models, err := fs.List(m.modelDir)
+// List returns the locally installed models.
+func (m *Manager) List(ctx context.Context) ([]Model, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	names, err := fs.List(m.modelDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get models list: %w", err)
+		return nil, fmt.Errorf("list models: %w", err)
 	}
-	if len(_models) == 0 {
-		return nil, fmt.Errorf("no models loaded")
+	if len(names) == 0 {
+		return nil, errors.New("no models loaded")
 	}
-	var models []Model
-	for _, name := range _models {
-		models = append(models, Model{
+	result := make([]Model, 0, len(names))
+	for _, name := range names {
+		result = append(result, Model{
 			Name: name,
 			Path: filepath.Join(m.modelDir, name),
 		})
 	}
-	return models, nil
+	return result, nil
 }
 
 func defaultHeaders(req *http.Request) {
@@ -235,5 +264,4 @@ func defaultHeaders(req *http.Request) {
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Sec-Fetch-User", "?1")
 	req.Header.Set("Priority", "u=0, i")
-	// req.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
 }

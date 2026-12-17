@@ -1,7 +1,9 @@
 package command
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"sluhach/internal/service"
@@ -9,9 +11,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultIdleTimeout = 30 * time.Minute
+type serviceConfig struct {
+	Options            service.Options
+	ModelChanged       bool
+	IdleTimeoutChanged bool
+}
 
-func (cmd *Command) serviceCmd() *cobra.Command {
+func (cmd *command) serviceCmd() *cobra.Command {
 	var (
 		model       string
 		idleTimeout time.Duration
@@ -30,16 +36,14 @@ running and fall back to in-process recognition otherwise.`,
   sluhach service --idle-timeout 30m restart
   sluhach service stop`,
 		Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			return c.Help()
-		},
+		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model to preload into memory")
 	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", defaultIdleTimeout, "unload the model after this idle period")
 
 	options := func() service.Options {
 		return service.Options{
-			ModelDir:    cmd.modelDir,
+			ModelDir:    cmd.deps.ModelDir,
 			Model:       model,
 			IdleTimeout: idleTimeout,
 		}
@@ -51,16 +55,7 @@ running and fall back to in-process recognition otherwise.`,
 			Short: "Start the background service",
 			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				reply, alreadyRunning, err := cmd.service.Start(c.Context(), options())
-				if err != nil {
-					return err
-				}
-				if alreadyRunning {
-					_, err = fmt.Fprintf(c.OutOrStdout(), "Service already running (pid %d, model %s)\n", reply.PID, reply.Options.Model)
-					return err
-				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "Service started (pid %d, model %s)\n", reply.PID, reply.Options.Model)
-				return err
+				return cmd.runServiceStart(c.Context(), serviceConfig{Options: options()}, c.OutOrStdout())
 			},
 		},
 		&cobra.Command{
@@ -68,11 +63,7 @@ running and fall back to in-process recognition otherwise.`,
 			Short: "Stop the background service",
 			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				if err := cmd.service.Stop(c.Context()); err != nil {
-					return err
-				}
-				_, err := fmt.Fprintln(c.OutOrStdout(), "Service stopped")
-				return err
+				return cmd.runServiceStop(c.Context(), c.OutOrStdout())
 			},
 		},
 		&cobra.Command{
@@ -80,18 +71,53 @@ running and fall back to in-process recognition otherwise.`,
 			Short: "Restart the background service",
 			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				changed := service.Changed{
-					Model:       c.Flags().Changed("model"),
-					IdleTimeout: c.Flags().Changed("idle-timeout"),
-				}
-				reply, err := cmd.service.Restart(c.Context(), options(), changed)
-				if err != nil {
-					return err
-				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "Service restarted (pid %d, model %s)\n", reply.PID, reply.Options.Model)
-				return err
+				return cmd.runServiceRestart(c.Context(), serviceConfig{
+					Options:            options(),
+					ModelChanged:       c.Flags().Changed("model"),
+					IdleTimeoutChanged: c.Flags().Changed("idle-timeout"),
+				}, c.OutOrStdout())
 			},
 		},
 	)
 	return root
+}
+
+func (cmd *command) runServiceStart(ctx context.Context, cfg serviceConfig, output io.Writer) error {
+	reply, alreadyRunning, err := cmd.deps.Service.Start(ctx, cfg.Options)
+	if err != nil {
+		return fmt.Errorf("start service: %w", err)
+	}
+	if alreadyRunning {
+		_, err = fmt.Fprintf(output, "Service already running (pid %d, model %s)\n", reply.PID, reply.Options.Model)
+	} else {
+		_, err = fmt.Fprintf(output, "Service started (pid %d, model %s)\n", reply.PID, reply.Options.Model)
+	}
+	if err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}
+
+func (cmd *command) runServiceStop(ctx context.Context, output io.Writer) error {
+	if err := cmd.deps.Service.Stop(ctx); err != nil {
+		return fmt.Errorf("stop service: %w", err)
+	}
+	if _, err := fmt.Fprintln(output, "Service stopped"); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}
+
+func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, output io.Writer) error {
+	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options, service.Changed{
+		Model:       cfg.ModelChanged,
+		IdleTimeout: cfg.IdleTimeoutChanged,
+	})
+	if err != nil {
+		return fmt.Errorf("restart service: %w", err)
+	}
+	if _, err := fmt.Fprintf(output, "Service restarted (pid %d, model %s)\n", reply.PID, reply.Options.Model); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
 }

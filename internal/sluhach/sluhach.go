@@ -1,8 +1,9 @@
+// Package sluhach wires configuration, speech recognition, model management
+// and the background service into the CLI command tree.
 package sluhach
 
 import (
-	"context"
-	"fmt"
+	"io"
 
 	"sluhach/internal/command"
 	"sluhach/internal/config"
@@ -10,33 +11,21 @@ import (
 
 	"sluhach/pkg/models"
 	"sluhach/pkg/stt"
+
+	"github.com/spf13/cobra"
 )
 
-type Sluhach struct {
-	cmd *command.Command
-}
-
-func New(
-	serviceRoot string,
-) (*Sluhach, error) {
-	_config, err := config.New()
-	if err != nil {
-		return nil, fmt.Errorf("config error: %w", err)
+// NewCommand builds the root CLI command using production dependencies.
+// Output receives command results; nil keeps Cobra's default stdout.
+func NewCommand(cfg *config.Config, serviceRoot string, output io.Writer) *cobra.Command {
+	root := command.New(command.Deps{
+		Recognizer: stt.New(cfg.ModelDir),
+		Models:     models.New(cfg.ModelDir),
+		Service:    service.New(serviceRoot),
+		ModelDir:   cfg.ModelDir,
+	})
+	if output != nil {
+		root.SetOut(output)
 	}
-	_stt := stt.New(_config.ModelDir)
-	_manager := models.New(_config.ModelDir)
-	_service := service.New(serviceRoot)
-	_cmd := command.New(
-		_stt,
-		_manager,
-		_service,
-		_config.ModelDir,
-	)
-	return &Sluhach{
-		cmd: _cmd,
-	}, nil
-}
-
-func (s *Sluhach) Start(ctx context.Context) error {
-	return s.cmd.Execute(ctx)
+	return root
 }

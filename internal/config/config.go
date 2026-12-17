@@ -1,53 +1,76 @@
+// Package config loads and validates runtime configuration from the
+// environment.
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+
 	"sluhach/pkg/fs"
 )
 
 const (
-	modelDir = "~/.local/share/sluhach"
+	defaultModelDir = "~/.local/share/sluhach"
+	modelDirEnv     = "SLUHACH_MODEL_DIR"
 )
 
+// Config holds validated runtime settings.
 type Config struct {
+	// SessionType is the value of XDG_SESSION_TYPE.
 	SessionType string
-	ModelDir    string
+	// ModelDir is the absolute path to the local models directory.
+	ModelDir string
 }
 
-func getModelDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("failed to get user home dir: %w", err)
-	}
-
-	expanded := modelDir
-	if len(modelDir) >= 2 && modelDir[:2] == "~/" {
-		expanded = filepath.Join(home, modelDir[2:])
-	}
-
-	_modelDir, err := filepath.Abs(expanded)
-	if err != nil {
-		return "", fmt.Errorf("failed to get absolute path for modelDir: %w", err)
-	}
-	return _modelDir, nil
-}
-
+// New loads the configuration from the environment, validates it and ensures
+// that the models directory exists.
 func New() (*Config, error) {
-	_sessionType := os.Getenv("XDG_SESSION_TYPE")
-	if _sessionType == "" {
-		return nil, fmt.Errorf("XDG_SESSION_TYPE is not set")
-	}
-	_modelDir, err := getModelDir()
+	cfg, err := fromEnv(os.Getenv, os.UserHomeDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get dir with models: %w", err)
+		return nil, err
 	}
-	if err := fs.CreateDirs(_modelDir); err != nil {
-		return nil, fmt.Errorf("failed to create model dirs: %w", err)
+	if err := fs.CreateDirs(cfg.ModelDir); err != nil {
+		return nil, fmt.Errorf("create model dir %q: %w", cfg.ModelDir, err)
 	}
-	return &Config{
-		SessionType: _sessionType,
-		ModelDir:    _modelDir,
+	return &cfg, nil
+}
+
+func fromEnv(lookup func(string) string, home func() (string, error)) (Config, error) {
+	sessionType := strings.TrimSpace(lookup("XDG_SESSION_TYPE"))
+	if sessionType == "" {
+		return Config{}, errors.New("XDG_SESSION_TYPE is not set")
+	}
+	modelDir := strings.TrimSpace(lookup(modelDirEnv))
+	if modelDir == "" {
+		modelDir = defaultModelDir
+	}
+	modelDir, err := expandHome(modelDir, home)
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve model dir: %w", err)
+	}
+	abs, err := filepath.Abs(modelDir)
+	if err != nil {
+		return Config{}, fmt.Errorf("model dir %q: %w", modelDir, err)
+	}
+	return Config{
+		SessionType: sessionType,
+		ModelDir:    abs,
 	}, nil
+}
+
+func expandHome(path string, home func() (string, error)) (string, error) {
+	if !strings.HasPrefix(path, "~/") && path != "~" {
+		return path, nil
+	}
+	dir, err := home()
+	if err != nil {
+		return "", fmt.Errorf("get home dir: %w", err)
+	}
+	if path == "~" {
+		return dir, nil
+	}
+	return filepath.Join(dir, path[2:]), nil
 }

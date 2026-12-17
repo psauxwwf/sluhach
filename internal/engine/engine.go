@@ -14,7 +14,7 @@ import (
 
 // Engine owns the currently loaded model and serializes access to it.
 type Engine struct {
-	stt *stt.Speach2Text
+	stt *stt.SpeechToText
 
 	mu    sync.RWMutex
 	name  string
