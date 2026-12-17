@@ -1,0 +1,616 @@
+package command
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"sluhach/internal/service"
+	"sluhach/pkg/models"
+)
+
+type fakeRecognizer struct {
+	text   string
+	err    error
+	block  bool
+	called bool
+	model  string
+	wait   int
+}
+
+func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int) (string, error) {
+	f.called = true
+	f.model = model
+	f.wait = wait
+	if f.block {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return f.text, f.err
+}
+
+type fakeManager struct {
+	list      []models.Model
+	avail     []models.Model
+	listErr   error
+	availErr  error
+	loadErr   error
+	removeErr error
+	loadName  string
+	loadOut   io.Writer
+	removed   string
+}
+
+func (f *fakeManager) Load(_ context.Context, model string, progress io.Writer) error {
+	f.loadName = model
+	f.loadOut = progress
+	if progress != nil {
+		_, _ = io.WriteString(progress, "download progress")
+	}
+	return f.loadErr
+}
+
+func (f *fakeManager) Avail(context.Context) ([]models.Model, error) {
+	return f.avail, f.availErr
+}
+
+func (f *fakeManager) Remove(_ context.Context, model string) error {
+	f.removed = model
+	return f.removeErr
+}
+
+func (f *fakeManager) List(context.Context) ([]models.Model, error) {
+	return f.list, f.listErr
+}
+
+type fakeService struct {
+	infoReply       service.Reply
+	infoErr         error
+	recognizeText   string
+	recognizeErr    error
+	recognizeModel  string
+	recognizeWait   int
+	reply           service.Reply
+	alreadyRunning  bool
+	startErr        error
+	stopErr         error
+	restartReply    service.Reply
+	restartErr      error
+	startOpts       service.Options
+	restartOpts     service.Options
+	restartChanged  service.Changed
+	recognizeCalled bool
+	startCalled     bool
+	stopCalled      bool
+	restartCalled   bool
+}
+
+func (f *fakeService) Info(context.Context) (service.Reply, error) {
+	return f.infoReply, f.infoErr
+}
+
+func (f *fakeService) Recognize(_ context.Context, model string, wait int) (string, error) {
+	f.recognizeCalled = true
+	f.recognizeModel = model
+	f.recognizeWait = wait
+	return f.recognizeText, f.recognizeErr
+}
+
+func (f *fakeService) Start(_ context.Context, opts service.Options) (service.Reply, bool, error) {
+	f.startCalled = true
+	f.startOpts = opts
+	if err := opts.Validate(); err != nil {
+		return service.Reply{}, false, err
+	}
+	return f.reply, f.alreadyRunning, f.startErr
+}
+
+func (f *fakeService) Stop(context.Context) error {
+	f.stopCalled = true
+	return f.stopErr
+}
+
+func (f *fakeService) Restart(_ context.Context, opts service.Options, changed service.Changed) (service.Reply, error) {
+	f.restartCalled = true
+	f.restartOpts = opts
+	f.restartChanged = changed
+	if err := opts.Validate(); err != nil {
+		return service.Reply{}, err
+	}
+	return f.restartReply, f.restartErr
+}
+
+type testDeps struct {
+	deps   Deps
+	rec    *fakeRecognizer
+	models *fakeManager
+	svc    *fakeService
+	notify []string
+	copied []string
+}
+
+func newTestDeps(t *testing.T) *testDeps {
+	t.Helper()
+	td := &testDeps{
+		rec:    &fakeRecognizer{text: "local text"},
+		models: &fakeManager{},
+		svc:    &fakeService{infoErr: service.ErrNotRunning},
+	}
+	td.deps = Deps{
+		Recognizer: td.rec,
+		Models:     td.models,
+		Service:    td.svc,
+		ModelDir:   t.TempDir(),
+		Notify: func(title, body string) error {
+			td.notify = append(td.notify, title+":"+body)
+			return nil
+		},
+		Copy: func(text string) error {
+			td.copied = append(td.copied, text)
+			return nil
+		},
+	}
+	return td
+}
+
+func execute(t *testing.T, deps Deps, args ...string) (string, error) {
+	t.Helper()
+	return executeContext(context.Background(), deps, args...)
+}
+
+func executeContext(ctx context.Context, deps Deps, args ...string) (string, error) {
+	root := New(deps)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	root.SetArgs(args)
+	err := root.ExecuteContext(ctx)
+	return out.String(), err
+}
+
+func TestHelp(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "root",
+			args: []string{"--help"},
+			want: []string{"sluhach", "reco", "model", "service"},
+		},
+		{
+			name: "reco",
+			args: []string{"reco", "--help"},
+			want: []string{"--model", "--wait", "--no-paste"},
+		},
+		{
+			name: "model",
+			args: []string{"model", "--help"},
+			want: []string{"list", "load", "remove", "avail"},
+		},
+		{
+			name: "model list",
+			args: []string{"model", "list", "--help"},
+			want: []string{"List models that are already downloaded"},
+		},
+		{
+			name: "model load",
+			args: []string{"model", "load", "--help"},
+			want: []string{"load", "[name]"},
+		},
+		{
+			name: "service",
+			args: []string{"service", "--help"},
+			want: []string{"--model", "--idle-timeout", "start", "stop", "restart"},
+		},
+		{
+			name: "service start",
+			args: []string{"service", "start", "--help"},
+			want: []string{"Start the background service"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := execute(t, newTestDeps(t).deps, tt.args...)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(out, want) {
+					t.Fatalf("help output missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownFlag(t *testing.T) {
+	tests := [][]string{
+		{"--nope"},
+		{"reco", "--nope"},
+		{"model", "load", "--nope"},
+		{"service", "--nope"},
+	}
+	td := newTestDeps(t)
+	for _, args := range tests {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			if _, err := execute(t, td.deps, args...); err == nil {
+				t.Fatalf("args %v: expected error", args)
+			}
+		})
+	}
+}
+
+func TestExtraArgument(t *testing.T) {
+	tests := [][]string{
+		{"extra"},
+		{"reco", "extra"},
+		{"model", "extra"},
+		{"model", "list", "extra"},
+		{"model", "avail", "extra"},
+		{"service", "extra"},
+		{"service", "start", "extra"},
+		{"service", "stop", "extra"},
+		{"service", "restart", "extra"},
+	}
+	td := newTestDeps(t)
+	for _, args := range tests {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			if _, err := execute(t, td.deps, args...); err == nil {
+				t.Fatalf("args %v: expected error", args)
+			}
+		})
+	}
+}
+
+func TestRecoLocalFallback(t *testing.T) {
+	td := newTestDeps(t)
+	td.rec.text = "hello world"
+
+	out, err := execute(t, td.deps, "reco", "-m", "custom-model", "-w", "3")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !td.rec.called || td.rec.model != "custom-model" || td.rec.wait != 3 {
+		t.Fatalf("recognizer call: called=%v model=%q wait=%d", td.rec.called, td.rec.model, td.rec.wait)
+	}
+	if td.svc.recognizeCalled {
+		t.Fatal("service.Recognize called while service is not running")
+	}
+	if len(td.copied) != 1 || td.copied[0] != "hello world" {
+		t.Fatalf("copied = %v", td.copied)
+	}
+	if len(td.notify) != 2 || !strings.HasPrefix(td.notify[0], recordStarted) || !strings.HasPrefix(td.notify[1], recordFinished) {
+		t.Fatalf("notify = %v", td.notify)
+	}
+	for _, want := range []string{listen, "hello world", copiedToClip} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRecoUsesRunningService(t *testing.T) {
+	t.Run("explicit model", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.recognizeText = "via service"
+
+		out, err := execute(t, td.deps, "reco", "-m", "custom-model", "-w", "4", "--no-paste")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.called {
+			t.Fatal("local recognizer called while service is running")
+		}
+		if !td.svc.recognizeCalled || td.svc.recognizeModel != "custom-model" || td.svc.recognizeWait != 4 {
+			t.Fatalf("service.Recognize: called=%v model=%q wait=%d", td.svc.recognizeCalled, td.svc.recognizeModel, td.svc.recognizeWait)
+		}
+		if len(td.copied) != 0 {
+			t.Fatalf("copied with --no-paste: %v", td.copied)
+		}
+		if !strings.Contains(out, "via service") {
+			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("default model", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.recognizeText = "via service"
+
+		if _, err := execute(t, td.deps, "reco"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeModel != "" {
+			t.Fatalf("service model = %q, want empty for default", td.svc.recognizeModel)
+		}
+		if len(td.copied) != 1 {
+			t.Fatalf("copied = %v", td.copied)
+		}
+	})
+}
+
+func TestRecoFallsBackWhenServiceStops(t *testing.T) {
+	td := newTestDeps(t)
+	td.svc.infoErr = nil
+	td.svc.recognizeErr = service.ErrNotRunning
+	td.rec.text = "fallback"
+
+	out, err := execute(t, td.deps, "reco", "--no-paste")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !td.rec.called {
+		t.Fatal("local recognizer not called after service stopped")
+	}
+	if !strings.Contains(out, "fallback") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestRecoContextCanceled(t *testing.T) {
+	td := newTestDeps(t)
+	td.rec.block = true
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := executeContext(ctx, td.deps, "reco")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(td.copied) != 0 {
+		t.Fatalf("copied after cancellation: %v", td.copied)
+	}
+}
+
+func TestRecoFlagValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "negative wait", args: []string{"reco", "-w", "-1"}, wantErr: "wait must not be negative"},
+		{name: "empty model", args: []string{"reco", "-m", ""}, wantErr: "model must not be empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := newTestDeps(t)
+			_, err := execute(t, td.deps, tt.args...)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
+			}
+			if td.rec.called {
+				t.Fatal("recognizer called despite validation error")
+			}
+		})
+	}
+}
+
+func TestRecoErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(td *testDeps)
+		wantErr string
+	}{
+		{
+			name: "service info",
+			setup: func(td *testDeps) {
+				td.svc.infoErr = errors.New("boom")
+			},
+			wantErr: "contact service",
+		},
+		{
+			name: "recognize",
+			setup: func(td *testDeps) {
+				td.rec.err = errors.New("recognition failed")
+			},
+			wantErr: "recognition failed",
+		},
+		{
+			name: "notify",
+			setup: func(td *testDeps) {
+				td.deps.Notify = func(string, string) error { return errors.New("notify failed") }
+			},
+			wantErr: "notify failed",
+		},
+		{
+			name: "copy",
+			setup: func(td *testDeps) {
+				td.deps.Copy = func(string) error { return errors.New("copy failed") }
+			},
+			wantErr: "copy failed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := newTestDeps(t)
+			tt.setup(td)
+			_, err := execute(t, td.deps, "reco")
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestModelCommands(t *testing.T) {
+	t.Run("list", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.models.list = []models.Model{{Name: "model-a", Path: "/models/model-a"}}
+		out, err := execute(t, td.deps, "model", "list")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		for _, want := range []string{"#", "Name", "Path", "model-a", "/models/model-a"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("avail", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.models.avail = []models.Model{{Lang: "en", Name: "model-a", Size: "40M", Desc: "desc"}}
+		out, err := execute(t, td.deps, "model", "avail")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		for _, want := range []string{"Lang", "Name", "Size", "Desc", "en", "model-a", "40M", "desc"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("load", func(t *testing.T) {
+		td := newTestDeps(t)
+		out, err := execute(t, td.deps, "model", "load", "model-a")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.models.loadName != "model-a" {
+			t.Fatalf("loaded %q", td.models.loadName)
+		}
+		if td.models.loadOut == nil || !strings.Contains(out, "download progress") {
+			t.Fatalf("progress not written to command output: %q", out)
+		}
+	})
+
+	t.Run("remove", func(t *testing.T) {
+		td := newTestDeps(t)
+		if _, err := execute(t, td.deps, "model", "remove", "model-a"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.models.removed != "model-a" {
+			t.Fatalf("removed %q", td.models.removed)
+		}
+	})
+
+	t.Run("errors wrapped", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.models.listErr = errors.New("list failed")
+		td.models.availErr = errors.New("avail failed")
+		td.models.loadErr = errors.New("load failed")
+		td.models.removeErr = errors.New("remove failed")
+		cases := []struct {
+			args []string
+			want string
+		}{
+			{[]string{"model", "list"}, "list failed"},
+			{[]string{"model", "avail"}, "avail failed"},
+			{[]string{"model", "load", "m"}, "load failed"},
+			{[]string{"model", "remove", "m"}, "remove failed"},
+		}
+		for _, c := range cases {
+			_, err := execute(t, td.deps, c.args...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("args %v: err = %v, want %q", c.args, err, c.want)
+			}
+		}
+	})
+}
+
+func TestServiceCommands(t *testing.T) {
+	reply := service.Reply{PID: 123, Options: service.Options{Model: "model-a"}}
+
+	t.Run("start", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.reply = reply
+		out, err := execute(t, td.deps, "service", "--model", "model-a", "--idle-timeout", "2m", "start")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.startCalled {
+			t.Fatal("Start not called")
+		}
+		if td.svc.startOpts.ModelDir != td.deps.ModelDir ||
+			td.svc.startOpts.Model != "model-a" ||
+			td.svc.startOpts.IdleTimeout != 2*time.Minute {
+			t.Fatalf("start opts = %+v", td.svc.startOpts)
+		}
+		if !strings.Contains(out, "Service started (pid 123, model model-a)") {
+			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("already running", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.reply = reply
+		td.svc.alreadyRunning = true
+		out, err := execute(t, td.deps, "service", "start")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !strings.Contains(out, "Service already running (pid 123, model model-a)") {
+			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("stop", func(t *testing.T) {
+		td := newTestDeps(t)
+		out, err := execute(t, td.deps, "service", "stop")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.stopCalled || !strings.Contains(out, "Service stopped") {
+			t.Fatalf("stopCalled=%v output=%q", td.svc.stopCalled, out)
+		}
+	})
+
+	t.Run("restart", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.restartReply = reply
+		out, err := execute(t, td.deps, "service", "--model", "model-a", "restart")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.restartCalled {
+			t.Fatal("Restart not called")
+		}
+		if !td.svc.restartChanged.Model || td.svc.restartChanged.IdleTimeout {
+			t.Fatalf("changed = %+v", td.svc.restartChanged)
+		}
+		if !strings.Contains(out, "Service restarted (pid 123, model model-a)") {
+			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("invalid timeout", func(t *testing.T) {
+		td := newTestDeps(t)
+		_, err := execute(t, td.deps, "service", "--idle-timeout", "0s", "start")
+		if err == nil || !strings.Contains(err.Error(), "idle timeout") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("errors wrapped", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.startErr = errors.New("start failed")
+		td.svc.stopErr = errors.New("stop failed")
+		td.svc.restartErr = errors.New("restart failed")
+		cases := []struct {
+			args []string
+			want string
+		}{
+			{[]string{"service", "start"}, "start failed"},
+			{[]string{"service", "stop"}, "stop failed"},
+			{[]string{"service", "restart"}, "restart failed"},
+		}
+		for _, c := range cases {
+			_, err := execute(t, td.deps, c.args...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("args %v: err = %v, want %q", c.args, err, c.want)
+			}
+		}
+	})
+}
+
+var _ Recognizer = (*fakeRecognizer)(nil)
+var _ ModelManager = (*fakeManager)(nil)
+var _ Service = (*fakeService)(nil)
