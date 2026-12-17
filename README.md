@@ -15,6 +15,8 @@ manage local and remote models.
 - Print recognized text to the terminal
 - Optional copying of recognized text to the system clipboard
 - Desktop notifications on recording start and finish
+- Optional background service that keeps a model warm in memory and unloads it
+  after 30 minutes of inactivity
 - Manage Vosk models (list, load/download, remove, show available)
 
 ## Install
@@ -34,10 +36,11 @@ Run `sluhach` without arguments to see the built‑in help:
 sluhach --help
 ```
 
-The main functionality is exposed via two top‑level commands:
+The main functionality is exposed via three top‑level commands:
 
 - `sluhach reco` – record from the microphone and recognize speech
 - `sluhach model` – manage speech recognition models
+- `sluhach service` – manage the background warm-model service
 
 ---
 
@@ -97,6 +100,50 @@ and waiting for silence to stop. When recognition finishes, you will see the
 recognized text in the terminal and, unless `--no-paste` is used, a message
 confirming that the text was copied to the clipboard. Desktop notifications
 are also shown for recording start and finish.
+
+If the background service is running (see `sluhach service`), recognition is
+performed by the service using its warm model. Without an explicit `-m` flag
+the service uses the model it was configured with; `-m` switches the service to
+the requested model. When the service is not running, recognition runs
+in-process as usual.
+
+---
+
+## `service` – background warm-model service
+
+The `service` command manages a background daemon that preloads a speech
+recognition model into memory on start, so the first recognition is warm. After
+30 minutes without recognition requests the model is unloaded from memory; the
+next request loads it again on demand. The daemon itself keeps running until it
+is stopped.
+
+```bash
+sluhach service start
+sluhach service --model vosk-model-ru-0.42 start
+sluhach service --idle-timeout 30m restart
+sluhach service stop
+```
+
+Commands:
+
+- `sluhach service start` – start the daemon and preload the model. If the
+  service is already running, prints its PID and configured model without
+  restarting it.
+- `sluhach service stop` – stop the daemon and remove its private runtime
+  directory.
+- `sluhach service restart` – restart the daemon. Options from the previous run
+  are preserved unless `--model` or `--idle-timeout` is passed explicitly.
+
+Flags (persistent for all `service` subcommands):
+
+- `-m, --model string` – model to preload into memory
+  - Default: `vosk-model-small-ru-0.22`
+- `--idle-timeout duration` – unload the model after this idle period
+  - Default: `30m`
+
+The daemon listens on a private Unix socket in `/tmp/sluhach-<uid>/` and logs
+to `/tmp/sluhach-<uid>/service.log`. If the model cannot be preloaded, `start`
+fails and the runtime directory is cleaned up.
 
 ---
 

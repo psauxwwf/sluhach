@@ -6,6 +6,7 @@ import (
 
 	"sluhach/internal/command"
 	"sluhach/internal/config"
+	"sluhach/internal/service"
 
 	"sluhach/pkg/models"
 	"sluhach/pkg/stt"
@@ -16,7 +17,7 @@ type Sluhach struct {
 }
 
 func New(
-	modelpath string,
+	serviceRoot string,
 ) (*Sluhach, error) {
 	_config, err := config.New()
 	if err != nil {
@@ -24,15 +25,18 @@ func New(
 	}
 	_stt := stt.New(_config.ModelDir)
 	_manager := models.New(_config.ModelDir)
+	_service := service.New(serviceRoot)
 	_cmd := command.New(
 		_stt,
 		_manager,
+		_service,
+		_config.ModelDir,
 	)
 	return &Sluhach{
 		cmd: _cmd,
 	}, nil
 }
 
-func (s *Sluhach) Start() error {
-	return s.cmd.Execute(context.Background())
+func (s *Sluhach) Start(ctx context.Context) error {
+	return s.cmd.Execute(ctx)
 }

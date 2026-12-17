@@ -1,11 +1,13 @@
 package stt
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"sluhach/pkg/fs"
@@ -45,7 +47,7 @@ func (s *Speach2Text) LoadModel(path string) (*vosk.VoskModel, error) {
 	return model, nil
 }
 
-func (s *Speach2Text) Recognize(model *vosk.VoskModel, wait int) (string, error) {
+func (s *Speach2Text) Recognize(ctx context.Context, model *vosk.VoskModel, wait int) (string, error) {
 	rec, err := vosk.NewRecognizer(model, 16000.0)
 	if err != nil {
 		return "", fmt.Errorf("failed to create recognizer: %w", err)
@@ -58,12 +60,15 @@ func (s *Speach2Text) Recognize(model *vosk.VoskModel, wait int) (string, error)
 	defer portaudio.Terminate()
 
 	var (
+		mu        sync.Mutex
 		_err      error
 		collected []string
 		lastTime  = time.Now()
 	)
 
 	stream, err := portaudio.OpenDefaultStream(1, 0, 16000, 8000, func(in []int16) {
+		mu.Lock()
+		defer mu.Unlock()
 		if _err != nil {
 			return
 		}
@@ -109,24 +114,37 @@ func (s *Speach2Text) Recognize(model *vosk.VoskModel, wait int) (string, error)
 	}
 	defer stream.Stop()
 
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		if _err != nil {
-			return "", _err
+		mu.Lock()
+		_errNow := _err
+		sinceLast := time.Since(lastTime)
+		mu.Unlock()
+
+		if _errNow != nil {
+			return "", _errNow
 		}
-		if time.Since(lastTime) >= time.Duration(wait)*time.Second {
+		if sinceLast >= time.Duration(wait)*time.Second {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
 	}
 
+	mu.Lock()
+	defer mu.Unlock()
 	if _err != nil {
 		return "", _err
 	}
-
 	return strings.Join(collected, "\n"), nil
 }
 
 func (s *Speach2Text) Start(
+	ctx context.Context,
 	path string,
 	wait int,
 ) (string, error) {
@@ -136,7 +154,7 @@ func (s *Speach2Text) Start(
 	}
 	defer model.Free()
 
-	return s.Recognize(model, wait)
+	return s.Recognize(ctx, model, wait)
 }
 
 func int16ToBytes(input []int16) []byte {

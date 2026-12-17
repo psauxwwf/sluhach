@@ -1,0 +1,103 @@
+// Package engine keeps speech recognition models loaded in memory.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"sluhach/pkg/stt"
+
+	vosk "github.com/alphacep/vosk-api/go"
+)
+
+// Engine owns the currently loaded model and serializes access to it.
+type Engine struct {
+	stt *stt.Speach2Text
+
+	mu    sync.RWMutex
+	name  string
+	model *vosk.VoskModel
+}
+
+// New returns an engine that loads models from modelDir.
+func New(modelDir string) *Engine {
+	return &Engine{stt: stt.New(modelDir)}
+}
+
+// Warm loads model into memory unless it is already loaded.
+func (e *Engine) Warm(ctx context.Context, model string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loadLocked(ctx, model)
+}
+
+func (e *Engine) loadLocked(ctx context.Context, model string) error {
+	if model == "" {
+		return errors.New("model name is empty")
+	}
+	if e.model != nil && e.name == model {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.unloadLocked()
+	m, err := e.stt.LoadModel(model)
+	if err != nil {
+		return fmt.Errorf("load model %q: %w", model, err)
+	}
+	if err := ctx.Err(); err != nil {
+		m.Free()
+		return err
+	}
+	e.model = m
+	e.name = model
+	return nil
+}
+
+func (e *Engine) unloadLocked() {
+	if e.model != nil {
+		e.model.Free()
+		e.model = nil
+	}
+	e.name = ""
+}
+
+// Unload frees the currently loaded model, if any.
+func (e *Engine) Unload() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unloadLocked()
+}
+
+// Loaded returns the name of the model currently in memory, or "".
+func (e *Engine) Loaded() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.name
+}
+
+// Recognize records audio and recognizes speech using model, loading it first
+// if it is not in memory.
+func (e *Engine) Recognize(ctx context.Context, model string, wait int) (string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		e.mu.RLock()
+		if e.model != nil && e.name == model {
+			text, err := e.stt.Recognize(ctx, e.model, wait)
+			e.mu.RUnlock()
+			if err != nil {
+				return "", fmt.Errorf("recognize: %w", err)
+			}
+			return text, nil
+		}
+		e.mu.RUnlock()
+		if err := e.Warm(ctx, model); err != nil {
+			return "", err
+		}
+	}
+}

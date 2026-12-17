@@ -2,21 +2,26 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"text/tabwriter"
 
+	"sluhach/internal/service"
 	"sluhach/pkg/clip"
 	"sluhach/pkg/models"
 	"sluhach/pkg/notify"
 	"sluhach/pkg/stt"
 
+	"charm.land/fang/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/fang"
+	vosk "github.com/alphacep/vosk-api/go"
 	"github.com/spf13/cobra"
 )
 
 const (
+	defaultModel = "vosk-model-small-ru-0.22"
+
 	recordStarted  = "▶️ recording started"
 	recordFinished = "⏹️ recording finished"
 	copiedToClip   = "📋 text copied to clipboard"
@@ -24,27 +29,76 @@ const (
 )
 
 type Command struct {
-	cmd     *cobra.Command
-	stt     *stt.Speach2Text
-	manager *models.Manager
+	cmd      *cobra.Command
+	stt      *stt.Speach2Text
+	manager  *models.Manager
+	service  *service.Service
+	modelDir string
 }
 
 func (cmd *Command) reco(model *string, wait *int, noPaste *bool) func(*cobra.Command, []string) error {
-	return func(c *cobra.Command, s []string) error {
-		m, err := cmd.stt.LoadModel(*model)
-		if err != nil {
-			return err
+	return func(c *cobra.Command, _ []string) error {
+		ctx := c.Context()
+		useService := false
+		if cmd.service != nil {
+			if _, err := cmd.service.Info(ctx); err == nil {
+				useService = true
+			} else if !errors.Is(err, service.ErrNotRunning) {
+				return fmt.Errorf("contact service: %w", err)
+			}
 		}
-		defer m.Free()
+
+		var (
+			m       *vosk.VoskModel
+			loadErr error
+		)
+		loadLocal := func() error {
+			if m != nil {
+				return nil
+			}
+			m, loadErr = cmd.stt.LoadModel(*model)
+			return loadErr
+		}
+		defer func() {
+			if m != nil {
+				m.Free()
+			}
+		}()
+		if !useService {
+			if err := loadLocal(); err != nil {
+				return err
+			}
+		}
 
 		c.Println(listen, fmt.Sprintf("(waiting for %d seconds of silence to stop)", *wait))
 		if err := notify.Notify(recordStarted, listen); err != nil {
 			return err
 		}
 
-		out, err := cmd.stt.Recognize(m, *wait)
-		if err != nil {
-			return err
+		var (
+			out string
+			err error
+		)
+		if useService {
+			requested := ""
+			if c.Flags().Changed("model") {
+				requested = *model
+			}
+			out, err = cmd.service.Recognize(ctx, requested, *wait)
+			if errors.Is(err, service.ErrNotRunning) {
+				useService = false
+				if loadErr = loadLocal(); loadErr != nil {
+					return loadErr
+				}
+			} else if err != nil {
+				return err
+			}
+		}
+		if !useService {
+			out, err = cmd.stt.Recognize(ctx, m, *wait)
+			if err != nil {
+				return err
+			}
 		}
 
 		if out != "" {
@@ -142,10 +196,14 @@ func (cmd *Command) list() func(*cobra.Command, []string) error {
 func New(
 	_stt *stt.Speach2Text,
 	_manager *models.Manager,
+	_service *service.Service,
+	_modelDir string,
 ) *Command {
 	_command := &Command{
-		stt:     _stt,
-		manager: _manager,
+		stt:      _stt,
+		manager:  _manager,
+		service:  _service,
+		modelDir: _modelDir,
 		cmd: &cobra.Command{
 			Use:   "sluhach",
 			Short: "Simple speech-to-text tool",
@@ -210,7 +268,7 @@ Examples:
 			&modelpath, &wait, &noPaste,
 		),
 	}
-	reco.Flags().StringVarP(&modelpath, "model", "m", "vosk-model-small-ru-0.22", "Model name")
+	reco.Flags().StringVarP(&modelpath, "model", "m", defaultModel, "Model name")
 	reco.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
 	reco.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
 
@@ -289,12 +347,13 @@ and a short description for each model.`,
 	}...,
 	)
 	_command.cmd.AddCommand(model)
+	_command.cmd.AddCommand(_command.serviceCmd())
 
 	return _command
 }
 
 func (cmd *Command) Execute(ctx context.Context) error {
-	if err := fang.Execute(ctx, cmd.cmd); err != nil {
+	if err := fang.Execute(ctx, cmd.cmd, fang.WithoutVersion()); err != nil {
 		return err
 	}
 	return nil
