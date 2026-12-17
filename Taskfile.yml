@@ -27,7 +27,7 @@ vars:
   TRANSCRIBE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe.cpp-{{.TRANSCRIBE_VERSION}}.tar.gz"
   TRANSCRIBE_NATIVE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
   CGO_CFLAGS: "-I{{.TRANSCRIBE_INCLUDE}}"
-  CGO_LDFLAGS: "-L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -Wl,-rpath,{{.TRANSCRIBE_LIB}} -ltranscribe -l:libstdc++.so.6"
+  CGO_LDFLAGS: "-L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -ltranscribe -l:libstdc++.so.6"
 
 tasks:
   setup:
@@ -57,6 +57,7 @@ tasks:
       CGO_ENABLED: "1"
       CGO_CFLAGS: "{{.CGO_CFLAGS}}"
       CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
+      LD_LIBRARY_PATH: "{{.TRANSCRIBE_LIB}}"
     deps: [check]
     cmds:
       - "{{.GOBIN}} test {{.GO_PACKAGES}}"
@@ -81,6 +82,7 @@ tasks:
         -gcflags="{{.GCFLAGS}}"
         -o {{.APP_BIN | quote}}
         ./cmd/{{.APP}}
+      - cp -a {{.TRANSCRIBE_LIB}}/lib*.so* {{.BIN}}/
       - strip {{.APP_BIN}}
       - objcopy --strip-unneeded {{.APP_BIN}}
 

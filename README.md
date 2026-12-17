@@ -71,11 +71,13 @@ task build   # task setup, task check, transcribe:native, build ./bin/sluhach
 task release # task build + package bin/sluhach-<version>-linux-amd64.tar.gz
 ```
 
-`task build` produces `./bin/sluhach`. The binary links dynamically against
-`libtranscribe.so`, `libggml*.so` and `libportaudio.so`. `CGO_CFLAGS`/
-`CGO_LDFLAGS` point the compiler and linker at `third_party/transcribe/include`
-and `third_party/transcribe/lib`; the binary's RUNPATH includes `$ORIGIN` and
-`third_party/transcribe/lib`, so it also finds libraries placed next to it.
+`task build` produces `./bin/sluhach` and copies `libtranscribe.so` and all
+`libggml*.so*` modules from `third_party/transcribe/lib` next to it. The binary
+links dynamically against `libtranscribe.so`, `libggml*.so`, `libportaudio.so`
+and the C++ runtime. `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler and linker at
+`third_party/transcribe/include` and `third_party/transcribe/lib`; the binary's
+RUNPATH is `$ORIGIN` only, so it resolves the bundled libraries relative to its
+own directory and can be moved together with the `lib*.so*` files.
 
 ## Release archive
 
@@ -89,7 +91,8 @@ and `third_party/transcribe/lib`; the binary's RUNPATH includes `$ORIGIN` and
 
 Extract the archive anywhere and run the binary directly; the shared libraries
 are loaded from the same directory through the `$ORIGIN` RUNPATH, with no
-`LD_LIBRARY_PATH` or system-wide transcribe.cpp installation required:
+absolute build paths, `LD_LIBRARY_PATH` or system-wide transcribe.cpp
+installation required:
 
 ```bash
 mkdir -p ~/opt/sluhach

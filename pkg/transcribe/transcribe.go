@@ -15,7 +15,7 @@ package transcribe
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/transcribe/include
-#cgo LDFLAGS: -L${SRCDIR}/../../third_party/transcribe/lib -ltranscribe -Wl,-rpath,${SRCDIR}/../../third_party/transcribe/lib
+#cgo LDFLAGS: -L${SRCDIR}/../../third_party/transcribe/lib -ltranscribe
 
 #include <stdio.h>
 #include <stdlib.h>
