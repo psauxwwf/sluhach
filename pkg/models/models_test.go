@@ -1,16 +1,20 @@
 package models
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -24,125 +28,101 @@ func TestNewSetsHTTPTimeout(t *testing.T) {
 	}
 }
 
-func TestParseAvail(t *testing.T) {
-	validTable := `<html><body>
-<table class="table table-bordered"><tbody>
-<tr><td>Small models</td><td></td><td></td><td></td><td></td></tr>
-<tr><td> model-a </td><td> 40M </td><td>x</td><td> desc a </td><td>link</td></tr>
-<tr><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td>model-b</td><td>1G</td><td>x</td><td>desc b</td><td>link</td></tr>
-<tr><td>Big models</td><td></td><td></td><td></td><td></td></tr>
-<tr><td>model-c</td><td>2G</td><td>x</td><td>desc c</td><td>link</td></tr>
-</tbody></table></body></html>`
-
-	tests := []struct {
-		name    string
-		html    string
-		want    []Model
-		wantErr string
-	}{
-		{
-			name: "grouped rows",
-			html: validTable,
-			want: []Model{
-				{Lang: "Small models", Name: "model-a", Size: "40M", Desc: "desc a"},
-				{Lang: "Small models", Name: "model-b", Size: "1G", Desc: "desc b"},
-				{Lang: "Big models", Name: "model-c", Size: "2G", Desc: "desc c"},
-			},
-		},
-		{
-			name:    "missing table",
-			html:    `<html><body><table class="other"></table></body></html>`,
-			wantErr: "models table not found",
-		},
-		{
-			name:    "missing tbody",
-			html:    `<html><body><table class="table table-bordered"></table></body></html>`,
-			wantErr: "models content not found",
-		},
-		{
-			name:    "empty tbody",
-			html:    `<html><body><table class="table table-bordered"><tbody></tbody></table></body></html>`,
-			wantErr: "no models found",
-		},
-		{
-			name:    "only language rows",
-			html:    `<html><body><table class="table table-bordered"><tbody><tr><td>Lang</td></tr></tbody></table></body></html>`,
-			wantErr: "no models found",
-		},
+func TestCatalog(t *testing.T) {
+	catalog := Catalog()
+	byName := make(map[string]Model, len(catalog))
+	for _, model := range catalog {
+		byName[model.Name] = model
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseAvail(strings.NewReader(tt.html))
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(got) != len(tt.want) {
-				t.Fatalf("got %d models, want %d", len(got), len(tt.want))
-			}
-			for i := range tt.want {
-				if got[i] != tt.want[i] {
-					t.Fatalf("model[%d] = %+v, want %+v", i, got[i], tt.want[i])
-				}
-			}
-		})
+	required := []string{
+		"parakeet-tdt-0.6b-v3",
+		"parakeet-unified-en-0.6b",
+		"whisper-large-v3-turbo",
+		"whisper-small",
+		"gigaam-v3-e2e-rnnt",
+	}
+	hex40 := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, name := range required {
+		model, ok := byName[name]
+		if !ok {
+			t.Fatalf("catalog is missing %q", name)
+		}
+		if !hex40.MatchString(model.Revision) {
+			t.Errorf("%s: Revision = %q, want 40 hex chars", name, model.Revision)
+		}
+		if !hex64.MatchString(model.SHA256) {
+			t.Errorf("%s: SHA256 = %q, want 64 hex chars", name, model.SHA256)
+		}
+		if model.SizeBytes <= 0 {
+			t.Errorf("%s: SizeBytes = %d, want positive", name, model.SizeBytes)
+		}
+		if model.Size == "" {
+			t.Errorf("%s: Size is empty", name)
+		}
+		if !strings.HasSuffix(model.Filename, ".gguf") {
+			t.Errorf("%s: Filename = %q, want .gguf", name, model.Filename)
+		}
+		if !strings.HasPrefix(model.Repository, "handy-computer/") {
+			t.Errorf("%s: Repository = %q", name, model.Repository)
+		}
+		if model.Title == "" || model.Desc == "" || model.Lang == "" {
+			t.Errorf("%s: missing metadata: %+v", name, model)
+		}
+	}
+
+	if DefaultModel != "parakeet-tdt-0.6b-v3" {
+		t.Fatalf("DefaultModel = %q", DefaultModel)
+	}
+	if _, ok := byName[DefaultModel]; !ok {
+		t.Fatalf("DefaultModel %q is not in catalog", DefaultModel)
+	}
+
+	hasLang := func(model Model, lang string) bool {
+		return slices.Contains(model.Languages, lang)
+	}
+	if !hasLang(byName["parakeet-tdt-0.6b-v3"], "ru") || !hasLang(byName["parakeet-tdt-0.6b-v3"], "en") {
+		t.Errorf("parakeet-tdt-0.6b-v3 languages = %v, want ru and en", byName["parakeet-tdt-0.6b-v3"].Languages)
+	}
+	if !hasLang(byName["gigaam-v3-e2e-rnnt"], "ru") {
+		t.Errorf("gigaam-v3-e2e-rnnt languages = %v, want ru", byName["gigaam-v3-e2e-rnnt"].Languages)
+	}
+	for _, name := range []string{"whisper-large-v3-turbo", "whisper-small"} {
+		if !hasLang(byName[name], "ru") || !hasLang(byName[name], "en") {
+			t.Errorf("%s languages missing ru/en", name)
+		}
+	}
+	if !byName["parakeet-unified-en-0.6b"].Capabilities.Streaming {
+		t.Errorf("parakeet-unified-en-0.6b should support streaming")
+	}
+	if byName["parakeet-tdt-0.6b-v3"].Capabilities.Streaming {
+		t.Errorf("parakeet-tdt-0.6b-v3 should not support streaming")
+	}
+
+	// Catalog must return an independent copy.
+	catalog[0].Name = "mutated"
+	catalog[0].Languages[0] = "zz"
+	fresh := Catalog()
+	if fresh[0].Name == "mutated" || fresh[0].Languages[0] == "zz" {
+		t.Fatalf("Catalog returned shared state: %+v", fresh[0])
 	}
 }
 
-func TestAvailWithServer(t *testing.T) {
-	const page = `<html><body><table class="table table-bordered"><tbody>
-<tr><td>English</td></tr>
-<tr><td>model-a</td><td>40M</td><td>x</td><td>desc a</td><td>link</td></tr>
-</tbody></table></body></html>`
-
-	var gotUserAgent string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotUserAgent = r.UserAgent()
-		_, _ = fmt.Fprint(w, page)
-	}))
-	defer ts.Close()
-
+func TestAvail(t *testing.T) {
 	m := New(t.TempDir())
-	m.base = ts.URL
-	m.client = ts.Client()
-
 	got, err := m.Avail(context.Background())
 	if err != nil {
 		t.Fatalf("Avail: %v", err)
 	}
-	if len(got) != 1 || got[0].Name != "model-a" || got[0].Lang != "English" {
-		t.Fatalf("unexpected models: %+v", got)
+	if len(got) != len(Catalog()) {
+		t.Fatalf("got %d models, want %d", len(got), len(Catalog()))
 	}
-	if !strings.HasPrefix(gotUserAgent, "Mozilla/5.0") {
-		t.Fatalf("User-Agent = %q", gotUserAgent)
+	got[0].Name = "mutated"
+	if Catalog()[0].Name == "mutated" {
+		t.Fatal("Avail returned shared state")
 	}
-}
 
-func TestAvailStatusError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer ts.Close()
-
-	m := New(t.TempDir())
-	m.base = ts.URL
-	m.client = ts.Client()
-
-	if _, err := m.Avail(context.Background()); err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestAvailContextCanceled(t *testing.T) {
-	m := New(t.TempDir())
-	m.base = "http://127.0.0.1:1"
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := m.Avail(ctx); !errors.Is(err, context.Canceled) {
@@ -150,132 +130,514 @@ func TestAvailContextCanceled(t *testing.T) {
 	}
 }
 
-func makeZip(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for name, content := range files {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatal(err)
-		}
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func testModel(name string, content []byte) Model {
+	return Model{
+		Name:       name,
+		Title:      "Test Model",
+		Lang:       "en",
+		Desc:       "test model",
+		Repository: "handy-computer/" + name + "-gguf",
+		Revision:   strings.Repeat("a", 40),
+		Filename:   name + "-Q8_0.gguf",
+		SHA256:     sha256Hex(content),
+		SizeBytes:  int64(len(content)),
+		Languages:  []string{"en"},
 	}
-	if err := zw.Close(); err != nil {
+}
+
+func newTestManager(t *testing.T, modelDir string, model Model) *Manager {
+	t.Helper()
+	m := New(modelDir)
+	m.catalog = []Model{model}
+	m.hfCacheDir = t.TempDir()
+	return m
+}
+
+func noTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
 		t.Fatal(err)
 	}
-	return buf.Bytes()
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".tmp-") || strings.HasSuffix(entry.Name(), ".part") {
+			t.Fatalf("temporary file left behind: %s", entry.Name())
+		}
+	}
 }
 
 func TestLoadWithServer(t *testing.T) {
-	archive := makeZip(t, map[string]string{
-		"model-a/README":   "hello",
-		"model-a/sub/file": "data",
-	})
+	content := []byte("fake gguf model content")
+	model := testModel("test-model", content)
 
-	var gotPath string
+	var (
+		requests atomic.Int32
+		gotPath  string
+		gotUA    string
+	)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		gotPath = r.URL.Path
-		w.Header().Set("Content-Length", fmt.Sprint(len(archive)))
-		_, _ = w.Write(archive)
+		gotUA = r.UserAgent()
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
 	}))
 	defer ts.Close()
 
 	modelDir := t.TempDir()
-	m := New(modelDir)
-	m.base = ts.URL
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL + "/mirror"
 	m.client = ts.Client()
 
 	var progress bytes.Buffer
-	if err := m.Load(context.Background(), "model-a", &progress); err != nil {
+	if err := m.Load(context.Background(), model.Name, &progress); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if gotPath != "/model-a.zip" {
-		t.Fatalf("request path = %q", gotPath)
+	wantPath := "/handy-computer/test-model-gguf/resolve/" + model.Revision + "/" + model.Filename
+	if gotPath != wantPath {
+		t.Fatalf("request path = %q, want %q", gotPath, wantPath)
 	}
-	data, err := os.ReadFile(filepath.Join(modelDir, "model-a", "sub", "file"))
-	if err != nil || string(data) != "data" {
-		t.Fatalf("extracted file = %q, err %v", data, err)
+	if gotUA != "sluhach" {
+		t.Fatalf("User-Agent = %q, want sluhach", gotUA)
 	}
-	if !strings.Contains(progress.String(), "downloaded") {
+	targetDir := filepath.Join(modelDir, model.Name)
+	data, err := os.ReadFile(filepath.Join(targetDir, model.Filename))
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("installed file = %q, err %v", data, err)
+	}
+	if !strings.Contains(progress.String(), "downloaded") || !strings.Contains(progress.String(), "%") {
 		t.Fatalf("progress = %q", progress.String())
 	}
-	entries, err := os.ReadDir(modelDir)
-	if err != nil {
+	noTempFiles(t, targetDir)
+
+	// Second Load is idempotent and must not hit the network.
+	if err := m.Load(context.Background(), model.Name, nil); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1", requests.Load())
+	}
+	noTempFiles(t, targetDir)
+}
+
+func TestLoadExistingCorrupted(t *testing.T) {
+	content := []byte("correct content")
+	model := testModel("test-model", content)
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = "http://127.0.0.1:1"
+	m.mirrorBaseURL = "http://127.0.0.1:1"
+
+	targetDir := filepath.Join(modelDir, model.Name)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".zip") {
-			t.Fatalf("temporary archive left behind: %s", e.Name())
-		}
+	target := filepath.Join(targetDir, model.Filename)
+	if err := os.WriteFile(target, []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := m.Load(context.Background(), model.Name, nil)
+	if err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("err = %v, want sha256 mismatch", err)
+	}
+	data, readErr := os.ReadFile(target)
+	if readErr != nil || string(data) != "broken" {
+		t.Fatalf("corrupted file was overwritten: %q, %v", data, readErr)
+	}
+	noTempFiles(t, targetDir)
+}
+
+func TestLoadUnknownModel(t *testing.T) {
+	m := New(t.TempDir())
+	err := m.Load(context.Background(), "missing", nil)
+	if err == nil || !strings.Contains(err.Error(), "unknown model") {
+		t.Fatalf("err = %v, want unknown model", err)
 	}
 }
 
-func TestLoadErrors(t *testing.T) {
-	const broken = "not-a-zip"
+func TestLoadFallbackMirror(t *testing.T) {
+	content := []byte("mirror content")
+	model := testModel("test-model", content)
+
+	var paths []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/bad.zip" {
-			w.WriteHeader(http.StatusNotFound)
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/handy-computer/test-model-gguf/resolve/"+model.Revision+"/"+model.Filename {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(broken)))
-		_, _ = w.Write([]byte(broken))
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
 	}))
 	defer ts.Close()
 
-	m := New(t.TempDir())
-	m.base = ts.URL
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
 	m.client = ts.Client()
 
-	if err := m.Load(context.Background(), "", nil); err == nil {
-		t.Fatal("empty model name accepted")
+	if err := m.Load(context.Background(), model.Name, nil); err != nil {
+		t.Fatalf("Load: %v", err)
 	}
-	if err := m.Load(context.Background(), "bad", nil); err == nil || !strings.Contains(err.Error(), "404") {
-		t.Fatalf("status error = %v", err)
+	wantMirror := "/handy-computer/test-model-gguf/" + model.Revision + "/" + model.Filename
+	if len(paths) != 2 || paths[0] == wantMirror || paths[1] != wantMirror {
+		t.Fatalf("paths = %v, want HF then mirror", paths)
 	}
-	if err := m.Load(context.Background(), "broken", nil); err == nil || !strings.Contains(err.Error(), "unzip") {
-		t.Fatalf("unzip error = %v", err)
+	targetDir := filepath.Join(modelDir, model.Name)
+	data, err := os.ReadFile(filepath.Join(targetDir, model.Filename))
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("installed file = %q, err %v", data, err)
+	}
+	noTempFiles(t, targetDir)
+}
+
+func TestLoadFallbackOnSHAMismatch(t *testing.T) {
+	content := []byte("correct content")
+	model := testModel("test-model", content)
+
+	var paths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/handy-computer/test-model-gguf/resolve/"+model.Revision+"/"+model.Filename {
+			bad := []byte("bad content")
+			w.Header().Set("Content-Length", fmt.Sprint(len(bad)))
+			_, _ = w.Write(bad)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
+	}))
+	defer ts.Close()
+
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
+	m.client = ts.Client()
+
+	if err := m.Load(context.Background(), model.Name, nil); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("paths = %v, want two attempts", paths)
+	}
+	targetDir := filepath.Join(modelDir, model.Name)
+	noTempFiles(t, targetDir)
+	data, err := os.ReadFile(filepath.Join(targetDir, model.Filename))
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("installed file = %q, err %v", data, err)
+	}
+}
+
+func TestLoadSHAMismatchBoth(t *testing.T) {
+	content := []byte("correct content")
+	model := testModel("test-model", content)
+	bad := []byte("bad content")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(bad)))
+		_, _ = w.Write(bad)
+	}))
+	defer ts.Close()
+
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
+	m.client = ts.Client()
+
+	err := m.Load(context.Background(), model.Name, nil)
+	if err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("err = %v, want sha256 mismatch", err)
+	}
+	targetDir := filepath.Join(modelDir, model.Name)
+	if _, statErr := os.Stat(filepath.Join(targetDir, model.Filename)); !os.IsNotExist(statErr) {
+		t.Fatalf("target file exists after failed Load: %v", statErr)
+	}
+	noTempFiles(t, targetDir)
+}
+
+func TestLoadTruncated(t *testing.T) {
+	content := []byte("truncated content")
+	model := testModel("test-model", content)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)+100))
+		_, _ = w.Write(content)
+	}))
+	defer ts.Close()
+
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
+	m.client = ts.Client()
+
+	err := m.Load(context.Background(), model.Name, nil)
+	if err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
+		t.Fatalf("err = %v, want unexpected EOF", err)
+	}
+	targetDir := filepath.Join(modelDir, model.Name)
+	noTempFiles(t, targetDir)
+	if _, statErr := os.Stat(filepath.Join(targetDir, model.Filename)); !os.IsNotExist(statErr) {
+		t.Fatalf("target file exists after failed Load: %v", statErr)
 	}
 }
 
 func TestLoadContextCanceled(t *testing.T) {
 	m := New(t.TempDir())
-	m.base = "http://127.0.0.1:1"
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := m.Load(ctx, "model-a", nil); !errors.Is(err, context.Canceled) {
+	if err := m.Load(ctx, DefaultModel, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
+}
+
+type cancelOnFirstWrite struct {
+	cancel context.CancelFunc
+}
+
+func (w cancelOnFirstWrite) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
+
+func TestLoadCanceledMidDownloadRemovesTemp(t *testing.T) {
+	content := []byte("partial body that is long enough to flush")
+	model := testModel("test-model", content)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)+1000))
+		_, _ = w.Write(content)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
+	m.client = ts.Client()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := m.Load(ctx, model.Name, cancelOnFirstWrite{cancel: cancel})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	noTempFiles(t, filepath.Join(modelDir, model.Name))
+}
+
+func TestLoadFromHFCache(t *testing.T) {
+	content := []byte("cached model content")
+	model := testModel("test-model", content)
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+
+	cachePath := filepath.Join(m.hfCacheDir,
+		"models--handy-computer--test-model-gguf", "snapshots", model.Revision, model.Filename)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var requests atomic.Int32
+	m.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, errors.New("unexpected HTTP request")
+	})}
+
+	if err := m.Load(context.Background(), model.Name, nil); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("HTTP requests = %d, want 0", requests.Load())
+	}
+	targetDir := filepath.Join(modelDir, model.Name)
+	data, err := os.ReadFile(filepath.Join(targetDir, model.Filename))
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("installed file = %q, err %v", data, err)
+	}
+	noTempFiles(t, targetDir)
+}
+
+func TestLoadHFCacheCorruptedFallsBack(t *testing.T) {
+	content := []byte("correct content")
+	model := testModel("test-model", content)
+	modelDir := t.TempDir()
+	m := newTestManager(t, modelDir, model)
+
+	cachePath := filepath.Join(m.hfCacheDir,
+		"models--handy-computer--test-model-gguf", "snapshots", model.Revision, model.Filename)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, []byte("bad cache"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
+	}))
+	defer ts.Close()
+	m.hfBaseURL = ts.URL
+	m.mirrorBaseURL = ts.URL
+	m.client = ts.Client()
+
+	if err := m.Load(context.Background(), model.Name, nil); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	targetDir := filepath.Join(modelDir, model.Name)
+	data, err := os.ReadFile(filepath.Join(targetDir, model.Filename))
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("installed file = %q, err %v", data, err)
+	}
+	noTempFiles(t, targetDir)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 func TestListAndRemove(t *testing.T) {
 	modelDir := t.TempDir()
 	m := New(modelDir)
 
-	if _, err := m.List(context.Background()); err == nil {
-		t.Fatal("empty model dir listed without error")
+	if _, err := m.List(context.Background()); err == nil || !strings.Contains(err.Error(), "no models loaded") {
+		t.Fatalf("empty dir List err = %v, want no models loaded", err)
 	}
-	for _, name := range []string{"model-a", "model-b"} {
-		if err := os.Mkdir(filepath.Join(modelDir, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
+
+	// Catalog layout.
+	catalogModel, _ := m.lookupModel("parakeet-tdt-0.6b-v3")
+	catalogPath := filepath.Join(modelDir, catalogModel.Name, catalogModel.Filename)
+	if err := os.MkdirAll(filepath.Dir(catalogPath), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(catalogPath, []byte("catalog"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom directory layout with multiple gguf files: preferred name wins.
+	customDir := filepath.Join(modelDir, "custom-model")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "aaa.gguf"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	preferred := filepath.Join(customDir, "custom-model.gguf")
+	if err := os.WriteFile(preferred, []byte("preferred"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Flat layout.
+	flatPath := filepath.Join(modelDir, "flat-model.gguf")
+	if err := os.WriteFile(flatPath, []byte("flat"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-model entries are skipped.
+	if err := os.Mkdir(filepath.Join(modelDir, "empty-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	list, err := m.List(context.Background())
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(list) != 2 || list[0].Name != "model-a" || list[1].Name != "model-b" {
-		t.Fatalf("unexpected list: %+v", list)
+	byName := make(map[string]Model, len(list))
+	for _, model := range list {
+		byName[model.Name] = model
 	}
+	if len(list) != 3 {
+		t.Fatalf("list = %+v, want 3 models", list)
+	}
+	if got := byName["parakeet-tdt-0.6b-v3"]; got.Path != catalogPath || got.Title != catalogModel.Title {
+		t.Fatalf("catalog model = %+v", got)
+	}
+	if got := byName["custom-model"]; got.Path != preferred || got.Size == "" {
+		t.Fatalf("custom model = %+v, want path %q", got, preferred)
+	}
+	if got := byName["flat-model"]; got.Path != flatPath {
+		t.Fatalf("flat model = %+v, want path %q", got, flatPath)
+	}
+
+	// Remove errors.
 	if err := m.Remove(context.Background(), "missing"); err == nil {
 		t.Fatal("missing model removed without error")
 	}
-	if err := m.Remove(context.Background(), "model-a"); err != nil {
-		t.Fatalf("Remove: %v", err)
+	for _, bad := range []string{"", "../x", "a/b", `a\b`, "/abs", "..", "."} {
+		if err := m.Remove(context.Background(), bad); err == nil {
+			t.Errorf("Remove(%q) accepted invalid name", bad)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(modelDir, "model-a")); !os.IsNotExist(err) {
-		t.Fatalf("model-a still exists: %v", err)
+
+	// Remove catalog directory recursively.
+	if err := m.Remove(context.Background(), "parakeet-tdt-0.6b-v3"); err != nil {
+		t.Fatalf("Remove catalog: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(modelDir, "parakeet-tdt-0.6b-v3")); !os.IsNotExist(err) {
+		t.Fatalf("catalog dir still exists: %v", err)
+	}
+
+	// Remove custom directory.
+	if err := m.Remove(context.Background(), "custom-model"); err != nil {
+		t.Fatalf("Remove custom: %v", err)
+	}
+	if _, err := os.Stat(customDir); !os.IsNotExist(err) {
+		t.Fatalf("custom dir still exists: %v", err)
+	}
+
+	// Remove flat model by name without extension and by full file name.
+	if err := m.Remove(context.Background(), "flat-model"); err != nil {
+		t.Fatalf("Remove flat: %v", err)
+	}
+	if _, err := os.Stat(flatPath); !os.IsNotExist(err) {
+		t.Fatalf("flat file still exists: %v", err)
+	}
+	other := filepath.Join(modelDir, "other.gguf")
+	if err := os.WriteFile(other, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(context.Background(), "other.gguf"); err != nil {
+		t.Fatalf("Remove flat by filename: %v", err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("flat file still exists: %v", err)
+	}
+
+	// Empty after removing all models.
+	if _, err := m.List(context.Background()); err == nil {
+		t.Fatal("List after removing all models returned nil error")
+	}
+}
+
+func TestListRemoveContextCanceled(t *testing.T) {
+	m := New(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.List(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("List err = %v, want context.Canceled", err)
+	}
+	if err := m.Remove(ctx, "x"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Remove err = %v, want context.Canceled", err)
 	}
 }
