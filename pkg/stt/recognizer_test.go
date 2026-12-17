@@ -414,46 +414,57 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 }
 
 func TestRecognizeStopRequestedDuringRecordingTranscribes(t *testing.T) {
-	started := make(chan struct{})
-	capture := &fakeCapture{startedCh: started}
-	session := &fakeSession{texts: []string{"stopped early"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+	tests := []struct {
+		name      string
+		amplitude float32
+	}{
+		{name: "speech above threshold", amplitude: 0.1},
+		{name: "quiet speech below threshold", amplitude: 0.006},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			started := make(chan struct{})
+			capture := &fakeCapture{startedCh: started}
+			session := &fakeSession{texts: []string{"stopped early"}}
+			s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
 
-	ctx, cancel := context.WithCancelCause(context.Background())
-	type result struct {
-		text string
-		err  error
-	}
-	resultCh := make(chan result, 1)
-	go func() {
-		text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
-		resultCh <- result{text: text, err: err}
-	}()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			type result struct {
+				text string
+				err  error
+			}
+			resultCh := make(chan result, 1)
+			go func() {
+				text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
+				resultCh <- result{text: text, err: err}
+			}()
 
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("capture did not start")
-	}
-	capture.send(audioChunk{
-		samples: constantSamples(0.1, silenceWindowSamples),
-		at:      time.Unix(0, 0).Add(20 * time.Millisecond),
-	})
-	cancel(ErrStopRequested)
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("capture did not start")
+			}
+			capture.send(audioChunk{
+				samples: constantSamples(tt.amplitude, silenceWindowSamples),
+				at:      time.Unix(0, 0).Add(20 * time.Millisecond),
+			})
+			cancel(ErrStopRequested)
 
-	res := <-resultCh
-	if res.err != nil {
-		t.Fatalf("Recognize error = %v", res.err)
-	}
-	if res.text != "stopped early" {
-		t.Fatalf("Recognize text = %q, want %q", res.text, "stopped early")
-	}
-	if *created != 1 {
-		t.Fatalf("sessions created = %d, want 1", *created)
-	}
-	_, stopped, stopCalls := capture.state()
-	if !stopped || stopCalls != 1 {
-		t.Fatalf("capture stopped=%v stopCalls=%d, want stopped with 1 stop call", stopped, stopCalls)
+			res := <-resultCh
+			if res.err != nil {
+				t.Fatalf("Recognize error = %v", res.err)
+			}
+			if res.text != "stopped early" {
+				t.Fatalf("Recognize text = %q, want %q", res.text, "stopped early")
+			}
+			if *created != 1 {
+				t.Fatalf("sessions created = %d, want 1", *created)
+			}
+			_, stopped, stopCalls := capture.state()
+			if !stopped || stopCalls != 1 {
+				t.Fatalf("capture stopped=%v stopCalls=%d, want stopped with 1 stop call", stopped, stopCalls)
+			}
+		})
 	}
 }
 

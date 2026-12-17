@@ -168,8 +168,13 @@ func (s *Recognizer) finish(
 	caps transcribe.Capabilities,
 ) (string, error) {
 	// Whisper hallucinates on silence, so skip the engine when nothing was
-	// recorded or no speech was detected.
-	if len(rec.samples) == 0 || !rec.speech {
+	// recorded or no speech was detected. When recording is stopped
+	// explicitly (for example with Ctrl+C), still transcribe captured audio:
+	// quiet microphones may fall below the speech detector threshold.
+	if len(rec.samples) == 0 {
+		return "", nil
+	}
+	if !rec.speech && !stopRequested(ctx) {
 		return "", nil
 	}
 	return s.transcribe(ctx, model, rec.samples, caps)
