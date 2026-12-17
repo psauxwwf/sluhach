@@ -422,10 +422,10 @@ func TestRecognizeCaptureStartError(t *testing.T) {
 	}
 }
 
-func TestNewWithBackendDefaultsToCPU(t *testing.T) {
+func TestNewWithBackendDefaultsToAuto(t *testing.T) {
 	s := NewWithBackend("", "")
-	if s.backend != transcribe.BackendCPU {
-		t.Fatalf("backend = %q, want cpu", s.backend)
+	if s.backend != transcribe.BackendAuto {
+		t.Fatalf("backend = %q, want auto", s.backend)
 	}
 }
 

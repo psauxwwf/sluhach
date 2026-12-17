@@ -108,7 +108,7 @@ func New(deps Deps) *cobra.Command {
 		deps.Copy = clipboard.Copy
 	}
 	if deps.Backend == "" {
-		deps.Backend = transcribe.BackendCPU
+		deps.Backend = transcribe.BackendAuto
 	}
 	cmd := &command{deps: deps}
 	return cmd.rootCmd()
@@ -119,7 +119,7 @@ func (cmd *command) backend() transcribe.Backend {
 		return transcribe.BackendCPU
 	}
 	if cmd.deps.Backend == "" {
-		return transcribe.BackendCPU
+		return transcribe.BackendAuto
 	}
 	return cmd.deps.Backend
 }
@@ -137,8 +137,8 @@ It can:
   - show desktop notifications about recording status
 
 Models are GGUF files from the handy-computer catalog on Hugging Face. Select
-the transcribe.cpp compute backend with SLUHACH_BACKEND (cpu, auto, vulkan,
-cuda, metal) or force CPU with --cpu-only.
+the transcribe.cpp compute backend with SLUHACH_BACKEND (auto, cpu, vulkan,
+cuda, metal; default: auto) or force CPU with --cpu-only.
 
 Main commands:
   sluhach recognize

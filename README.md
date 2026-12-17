@@ -23,7 +23,7 @@ background service that keeps a model warm in memory.
 - Background service that keeps a model warm in memory and unloads it after 30
   minutes of inactivity
 - Manage GGUF models (list, load/download, remove, show the built-in catalog)
-- Select the compute backend (CPU by default; auto, Vulkan, CUDA or Metal)
+- Select the compute backend (auto by default; CPU, Vulkan, CUDA or Metal)
 
 ## Dependencies and build
 
@@ -36,7 +36,8 @@ sudo dnf install golang gcc gcc-c++ cmake pkgconf-pkg-config portaudio-devel \
 ```
 
 `vulkan-tools` is optional and only useful for checking the Vulkan setup;
-transcribe.cpp still runs on its CPU backend when Vulkan is unavailable.
+in `auto` mode transcribe.cpp still falls back to its CPU backend when Vulkan
+is unavailable.
 
 Versions are pinned where possible: transcribe.cpp `0.6.0`, Go 1.26 in `go.mod`
 (the local toolchain may be newer). The public transcribe.cpp headers are
@@ -124,8 +125,9 @@ RUNPATH entry. `task release` does this packaging automatically.
 - `XDG_SESSION_TYPE` – required desktop session type.
 - `SLUHACH_MODEL_DIR` – optional models directory. Default:
   `~/.local/share/sluhach` (created on start).
-- `SLUHACH_BACKEND` – optional transcribe.cpp compute backend: `cpu` (default),
-  `auto`, `vulkan`, `cuda` or `metal`. Unknown values fail at startup. The
+- `SLUHACH_BACKEND` – optional transcribe.cpp compute backend: `auto` (default),
+  `cpu`, `vulkan`, `cuda` or `metal`. `auto` probes available GPU devices and
+  falls back to CPU when none initializes. Unknown values fail at startup. The
   backend is fixed for the process once the engine is initialized.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.

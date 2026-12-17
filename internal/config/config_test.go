@@ -39,7 +39,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
-				Backend:     transcribe.BackendCPU,
+				Backend:     transcribe.BackendAuto,
 			},
 		},
 		{
@@ -52,7 +52,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "x11",
 				ModelDir:    "/var/lib/sluhach/models",
-				Backend:     transcribe.BackendCPU,
+				Backend:     transcribe.BackendAuto,
 			},
 		},
 		{
@@ -65,7 +65,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test/models",
-				Backend:     transcribe.BackendCPU,
+				Backend:     transcribe.BackendAuto,
 			},
 		},
 		{
@@ -78,7 +78,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test",
-				Backend:     transcribe.BackendCPU,
+				Backend:     transcribe.BackendAuto,
 			},
 		},
 		{
@@ -91,7 +91,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    filepath.Join(cwd, "models"),
-				Backend:     transcribe.BackendCPU,
+				Backend:     transcribe.BackendAuto,
 			},
 		},
 		{
@@ -105,6 +105,19 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendVulkan,
+			},
+		},
+		{
+			name: "explicit cpu backend",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				backendEnv:         "cpu",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendCPU,
 			},
 		},
 		{

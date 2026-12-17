@@ -25,7 +25,7 @@ type Config struct {
 	SessionType string
 	// ModelDir is the absolute path to the local models directory.
 	ModelDir string
-	// Backend is the transcribe.cpp compute backend. Defaults to CPU.
+	// Backend is the transcribe.cpp compute backend. Defaults to auto.
 	Backend transcribe.Backend
 }
 
@@ -59,7 +59,7 @@ func fromEnv(lookup func(string) string, home func() (string, error)) (Config, e
 	if err != nil {
 		return Config{}, fmt.Errorf("model dir %q: %w", modelDir, err)
 	}
-	backend := transcribe.BackendCPU
+	backend := transcribe.BackendAuto
 	if raw := strings.TrimSpace(lookup(backendEnv)); raw != "" {
 		parsed, err := transcribe.ParseBackend(raw)
 		if err != nil {

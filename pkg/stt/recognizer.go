@@ -48,21 +48,21 @@ type recording struct {
 	speech  bool
 }
 
-// New returns a Recognizer that loads models from modelDir using the CPU
-// backend.
+// New returns a Recognizer that loads models from modelDir using the default
+// auto backend.
 //
 // PortAudio development headers are required:
 // sudo apt-get install portaudio19-dev
 // sudo dnf install portaudio-devel
 func New(modelDir string) *Recognizer {
-	return NewWithBackend(modelDir, transcribe.BackendCPU)
+	return NewWithBackend(modelDir, transcribe.BackendAuto)
 }
 
 // NewWithBackend returns a Recognizer that loads models from modelDir using
-// the selected transcribe.cpp backend. An empty backend selects CPU.
+// the selected transcribe.cpp backend. An empty backend selects auto.
 func NewWithBackend(modelDir string, backend transcribe.Backend) *Recognizer {
 	if backend == "" {
-		backend = transcribe.BackendCPU
+		backend = transcribe.BackendAuto
 	}
 	return &Recognizer{
 		modelDir: modelDir,
@@ -101,7 +101,7 @@ func (s *Recognizer) loadModel(name string, backend transcribe.Backend) (*transc
 		backend = s.backend
 	}
 	if backend == "" {
-		backend = transcribe.BackendCPU
+		backend = transcribe.BackendAuto
 	}
 	path, err := resolveModelPath(s.modelDir, name)
 	if err != nil {

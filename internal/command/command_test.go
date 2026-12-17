@@ -307,8 +307,8 @@ func TestRecognizeLocalFallback(t *testing.T) {
 	if !td.rec.called || td.rec.model != "custom-model" || td.rec.wait != 3 {
 		t.Fatalf("recognizer call: called=%v model=%q wait=%d", td.rec.called, td.rec.model, td.rec.wait)
 	}
-	if td.rec.backend != transcribe.BackendCPU {
-		t.Fatalf("recognizer backend = %q, want cpu", td.rec.backend)
+	if td.rec.backend != transcribe.BackendAuto {
+		t.Fatalf("recognizer backend = %q, want auto", td.rec.backend)
 	}
 	if td.svc.recognizeCalled {
 		t.Fatal("service.Recognize called while service is not running")
@@ -616,7 +616,7 @@ func TestServiceCommands(t *testing.T) {
 		if td.svc.startOpts.ModelDir != td.deps.ModelDir ||
 			td.svc.startOpts.Model != "model-a" ||
 			td.svc.startOpts.IdleTimeout != 2*time.Minute ||
-			td.svc.startOpts.Backend != transcribe.BackendCPU {
+			td.svc.startOpts.Backend != transcribe.BackendAuto {
 			t.Fatalf("start opts = %+v", td.svc.startOpts)
 		}
 		if !strings.Contains(out, "Service started (pid 123, model model-a)") {
