@@ -5,11 +5,10 @@ Simple speech‑to‑text CLI tool based on
 
 `sluhach` records audio from your default microphone, recognizes speech locally
 in batch mode using GGUF models from
-[huggingface.co/handy-computer](https://huggingface.co/handy-computer), copies
-recognized text to the clipboard, and shows desktop notifications about recording
-status. Recording stops automatically after a period of silence detected in Go.
-It also includes commands to manage local and downloadable models and a
-background service that keeps a model warm in memory.
+[huggingface.co/handy-computer](https://huggingface.co/handy-computer), and
+copies recognized text to the clipboard. Recording stops automatically after a
+period of silence detected in Go. It also includes commands to manage local and
+downloadable models and a background service that keeps a model warm in memory.
 
 ## Features
 
@@ -21,7 +20,6 @@ background service that keeps a model warm in memory.
   keybinding)
 - Print recognized text to the terminal
 - Optional copying of recognized text to the system clipboard
-- Desktop notifications on recording start and finish
 - Background service that keeps a model warm in memory and unloads it after 30
   minutes of inactivity
 - Manage GGUF models (list, load/download, remove, show the built-in catalog)
@@ -87,15 +85,14 @@ RUNPATH entry. `task release` does this packaging automatically.
 ## GNOME keybinding (gsettings)
 
 You can bind `sluhach recognize` to a GNOME keyboard shortcut. Recognition
-copies the result to the clipboard and sends desktop notifications, so it works
-without a terminal window. Use an absolute path to the binary in the command;
-GNOME starts shortcuts with a minimal `PATH`.
+copies the result to the clipboard, so it works without a terminal window. Use
+an absolute path to the binary in the command; GNOME starts shortcuts with a
+minimal `PATH`.
 
 The shortcut works as a toggle: press it once to start recording, then press it
 again while recording is active to stop the recording immediately and recognize
-the audio captured so far. The process started by the first press still prints,
-copies the text and sends the finish notification; the second press only
-requests the stop.
+the audio captured so far. The process started by the first press still prints
+and copies the text; the second press only requests the stop.
 
 Optionally start the warm-model service first:
 
@@ -259,8 +256,7 @@ recording is active stops capture immediately and transcribes the audio
 captured so far; the second invocation prints `⏹️ stopping recording` and exits,
 while the first one handles the result. When recognition finishes, you will see
 the recognized text in the terminal and, unless `--no-paste` is used, a message
-confirming that the text was copied to the clipboard. Desktop notifications
-are also shown for recording start and finish.
+confirming that the text was copied to the clipboard.
 
 If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
@@ -446,5 +442,5 @@ custom files (`<model-dir>/<file>.gguf`) are listed.
 - The transcribe.cpp backend is fixed for the lifetime of a process. Changing
   `SLUHACH_BACKEND` affects new `recognize` processes and `service start`/`restart`;
   use `service restart` to apply a different backend to a running service.
-- Clipboard and notifications depend on the underlying OS support and may
-  behave slightly differently across platforms.
+- Clipboard support depends on the underlying OS support and may behave
+  slightly differently across platforms.

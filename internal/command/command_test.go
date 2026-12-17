@@ -150,7 +150,6 @@ type testDeps struct {
 	rec    *fakeRecognizer
 	models *fakeManager
 	svc    *fakeService
-	notify []string
 	copied []string
 }
 
@@ -167,10 +166,6 @@ func newTestDeps(t *testing.T) *testDeps {
 		Service:     td.svc,
 		ModelDir:    t.TempDir(),
 		ControlRoot: t.TempDir(),
-		Notify: func(title, body string) error {
-			td.notify = append(td.notify, title+":"+body)
-			return nil
-		},
 		Copy: func(text string) error {
 			td.copied = append(td.copied, text)
 			return nil
@@ -335,9 +330,6 @@ func TestRecognizeLocalFallback(t *testing.T) {
 	if len(td.copied) != 1 || td.copied[0] != "hello world" {
 		t.Fatalf("copied = %v", td.copied)
 	}
-	if len(td.notify) != 2 || !strings.HasPrefix(td.notify[0], recordStarted) || !strings.HasPrefix(td.notify[1], recordFinished) {
-		t.Fatalf("notify = %v", td.notify)
-	}
 	for _, want := range []string{listen, "hello world", copiedToClip} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
@@ -456,9 +448,6 @@ func TestRecognizeSecondInvocationStopsRecording(t *testing.T) {
 	if !strings.Contains(first.out, "stopped early") {
 		t.Fatalf("first output = %q", first.out)
 	}
-	if len(td.notify) != 2 || !strings.HasPrefix(td.notify[0], recordStarted) || !strings.HasPrefix(td.notify[1], recordFinished) {
-		t.Fatalf("notify = %v", td.notify)
-	}
 }
 
 func TestRecognizeStopsServiceRecording(t *testing.T) {
@@ -478,9 +467,6 @@ func TestRecognizeStopsServiceRecording(t *testing.T) {
 	}
 	if td.rec.called {
 		t.Fatal("local recognizer called while stopping service recording")
-	}
-	if len(td.notify) != 0 {
-		t.Fatalf("notify = %v, want no notifications when stopping", td.notify)
 	}
 }
 
@@ -567,13 +553,6 @@ func TestRecognizeErrors(t *testing.T) {
 				td.rec.err = errors.New("recognition failed")
 			},
 			wantErr: "recognition failed",
-		},
-		{
-			name: "notify",
-			setup: func(td *testDeps) {
-				td.deps.Notify = func(string, string) error { return errors.New("notify failed") }
-			},
-			wantErr: "notify failed",
 		},
 		{
 			name: "copy",

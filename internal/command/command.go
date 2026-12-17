@@ -14,7 +14,6 @@ import (
 	"sluhach/internal/service"
 	"sluhach/pkg/clipboard"
 	"sluhach/pkg/models"
-	"sluhach/pkg/notify"
 	"sluhach/pkg/transcribe"
 
 	"charm.land/lipgloss/v2"
@@ -24,11 +23,9 @@ import (
 const (
 	defaultModel = models.DefaultModel
 
-	recordStarted  = "▶️ recording started"
-	recordFinished = "⏹️ recording finished"
-	recordStopped  = "⏹️ stopping recording"
-	copiedToClip   = "📋 text copied to clipboard"
-	listen         = "🎤 listening"
+	recordStopped = "⏹️ stopping recording"
+	copiedToClip  = "📋 text copied to clipboard"
+	listen        = "🎤 listening"
 
 	defaultIdleTimeout = 30 * time.Minute
 )
@@ -72,8 +69,8 @@ type Service interface {
 	Restart(ctx context.Context, opts service.Options, changed service.OptionChanges) (service.Reply, error)
 }
 
-// Deps holds the dependencies of the CLI command tree. Nil callbacks for
-// notifications and clipboard access fall back to the system implementations.
+// Deps holds the dependencies of the CLI command tree. A nil clipboard
+// callback falls back to the system implementation.
 type Deps struct {
 	// Recognizer performs in-process recognition.
 	Recognizer Recognizer
@@ -88,8 +85,6 @@ type Deps struct {
 	ControlRoot string
 	// Backend is the configured transcribe.cpp compute backend.
 	Backend transcribe.Backend
-	// Notify shows desktop notifications.
-	Notify func(title, body string) error
 	// Copy writes recognized text to the clipboard.
 	Copy func(text string) error
 }
@@ -109,9 +104,6 @@ type recognizeConfig struct {
 
 // New builds the root sluhach command tree.
 func New(deps Deps) *cobra.Command {
-	if deps.Notify == nil {
-		deps.Notify = func(title, body string) error { return notify.Send(title, body) }
-	}
 	if deps.Copy == nil {
 		deps.Copy = clipboard.Copy
 	}
@@ -142,7 +134,6 @@ It can:
   - record audio from the default microphone
   - recognize speech in batch using locally installed GGUF models
   - copy recognized text to the clipboard
-  - show desktop notifications about recording status
 
 Models are GGUF files from the handy-computer catalog on Hugging Face. Select
 the transcribe.cpp compute backend with SLUHACH_BACKEND (auto, cpu, vulkan,
@@ -300,9 +291,6 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	if _, err := fmt.Fprintln(output, listen, fmt.Sprintf("(waiting for %d seconds of silence to stop)", cfg.Wait)); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
-	if err := cmd.deps.Notify(recordStarted, listen); err != nil {
-		return fmt.Errorf("notify recording start: %w", err)
-	}
 
 	var out string
 	if useService {
@@ -346,9 +334,6 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		if _, err := fmt.Fprintln(output, copiedToClip); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
-	}
-	if err := cmd.deps.Notify(recordFinished, out); err != nil {
-		return fmt.Errorf("notify recording finish: %w", err)
 	}
 	return nil
 }
