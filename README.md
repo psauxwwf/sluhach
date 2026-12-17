@@ -68,6 +68,7 @@ All build and check commands are Taskfile tasks:
 task check   # go vet, go fmt, go fix
 task test    # task check + go test + go test -race
 task build   # task setup, task check, transcribe:native, build ./bin/sluhach
+task release # task build + package bin/sluhach-<version>-linux-amd64.tar.gz
 ```
 
 `task build` produces `./bin/sluhach`. The binary links dynamically against
@@ -75,6 +76,30 @@ task build   # task setup, task check, transcribe:native, build ./bin/sluhach
 `CGO_LDFLAGS` point the compiler and linker at `third_party/transcribe/include`
 and `third_party/transcribe/lib`; the binary's RUNPATH includes `$ORIGIN` and
 `third_party/transcribe/lib`, so it also finds libraries placed next to it.
+
+## Release archive
+
+`task release` builds the binary and packages a relocatable archive
+`bin/sluhach-<version>-linux-amd64.tar.gz`. The archive contains:
+
+- `sluhach` – the CLI binary
+- `libtranscribe.so` and all `libggml*.so*` backend modules from
+  `third_party/transcribe/lib`
+- `README.md` and the transcribe.cpp `LICENSE`
+
+Extract the archive anywhere and run the binary directly; the shared libraries
+are loaded from the same directory through the `$ORIGIN` RUNPATH, with no
+`LD_LIBRARY_PATH` or system-wide transcribe.cpp installation required:
+
+```bash
+mkdir -p ~/opt/sluhach
+tar -xzf bin/sluhach-<version>-linux-amd64.tar.gz -C ~/opt/sluhach
+~/opt/sluhach/sluhach --version
+~/opt/sluhach/sluhach model avail
+```
+
+Installing the archive to `/usr/local/bin` or another directory works the same
+way as long as the `lib*.so*` files stay next to the executable.
 
 ## Install
 
@@ -87,7 +112,7 @@ sudo ldconfig
 
 Alternatively, copy `third_party/transcribe/lib/lib*.so*` next to the binary
 (for example into `/usr/local/bin`) so it finds them through the `$ORIGIN`
-RUNPATH entry.
+RUNPATH entry. `task release` does this packaging automatically.
 
 ## Configuration
 

@@ -84,6 +84,24 @@ tasks:
       - strip {{.APP_BIN}}
       - objcopy --strip-unneeded {{.APP_BIN}}
 
+  release:
+    desc: Build the local Linux release archive with bundled transcribe.cpp libraries
+    dir: "{{.ROOT_DIR}}"
+    vars:
+      RELEASE_NAME: "sluhach-{{.VERSION}}-linux-amd64"
+      RELEASE_ARCHIVE: "{{.BIN}}/{{.RELEASE_NAME}}.tar.gz"
+      RELEASE_STAGE: "{{.BIN}}/.{{.RELEASE_NAME}}"
+    deps: [build]
+    cmds:
+      - rm -rf {{.RELEASE_STAGE | quote}} {{.RELEASE_ARCHIVE | quote}}
+      - mkdir -p {{.RELEASE_STAGE | quote}}
+      - cp {{.APP_BIN | quote}} {{.RELEASE_STAGE | quote}}/
+      - cp -a {{.TRANSCRIBE_LIB}}/lib*.so* {{.RELEASE_STAGE | quote}}/
+      - cp {{.ROOT_DIR}}/README.md {{.TRANSCRIBE_DIR}}/LICENSE {{.RELEASE_STAGE | quote}}/
+      - tar -czf {{.RELEASE_ARCHIVE | quote}} -C {{.RELEASE_STAGE | quote}} .
+      - rm -rf {{.RELEASE_STAGE | quote}}
+      - echo "created {{.RELEASE_ARCHIVE}}"
+
   transcribe:source:
     desc: Download and extract transcribe.cpp source
     vars:

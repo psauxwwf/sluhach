@@ -1,6 +1,6 @@
 .aider*
 bin/sluhach
-bin/sluhach-amd64-gnu.tar.gz
+bin/*.tar.gz
 /third_party/transcribe/src/
 /third_party/transcribe/lib/
 /third_party/transcribe/build/
