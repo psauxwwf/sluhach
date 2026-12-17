@@ -1,24 +1,29 @@
 # sluhach
 
-Simple speech‑to‑text CLI tool based on [Vosk](https://alphacephei.com/vosk/).
+Simple speech‑to‑text CLI tool based on
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0.
 
 `sluhach` records audio from your default microphone, recognizes speech locally
-using Vosk models, copies recognized text to the clipboard, and shows desktop
-notifications about recording status. It also includes simple commands to
-manage local and remote models and a background service that keeps a model warm
-in memory.
+in batch mode using GGUF models from
+[huggingface.co/handy-computer](https://huggingface.co/handy-computer), copies
+recognized text to the clipboard, and shows desktop notifications about recording
+status. Recording stops automatically after a period of silence detected in Go.
+It also includes commands to manage local and downloadable models and a
+background service that keeps a model warm in memory.
 
 ## Features
 
 - Record from the default microphone and convert speech to text
-- Fully local recognition using Vosk models (no external API calls)
+- Fully local batch recognition with transcribe.cpp and GGUF models (no external
+  API calls)
 - Automatic stop after a period of silence
 - Print recognized text to the terminal
 - Optional copying of recognized text to the system clipboard
 - Desktop notifications on recording start and finish
-- Optional background service that keeps a model warm in memory and unloads it
-  after 30 minutes of inactivity
-- Manage Vosk models (list, load/download, remove, show available)
+- Background service that keeps a model warm in memory and unloads it after 30
+  minutes of inactivity
+- Manage GGUF models (list, load/download, remove, show the built-in catalog)
+- Select the compute backend (CPU by default; auto, Vulkan, CUDA or Metal)
 
 ## Dependencies and build
 
@@ -34,10 +39,9 @@ sudo dnf install golang gcc gcc-c++ cmake pkgconf-pkg-config portaudio-devel \
 transcribe.cpp still runs on its CPU backend when Vulkan is unavailable.
 
 Versions are pinned where possible: transcribe.cpp `0.6.0`, Go 1.26 in `go.mod`
-(the local toolchain may be newer). The public
-transcribe.cpp headers are committed under `third_party/transcribe/include`;
-sources, build output and shared libraries live in ignored
-`third_party/transcribe/{src,build,lib}`.
+(the local toolchain may be newer). The public transcribe.cpp headers are
+committed under `third_party/transcribe/include`; sources, build output and
+shared libraries live in ignored `third_party/transcribe/{src,build,lib}`.
 
 Fetch the transcribe.cpp shared libraries (`libtranscribe.so` and all
 `libggml*.so` backend modules) before building Go code:
@@ -53,12 +57,6 @@ depends on `transcribe:native`, so no C++ compiler or CMake is required for a
 local build. Set `task transcribe:lib TRANSCRIBE_VULKAN=OFF` for a CPU-only
 CMake build.
 
-The Vosk header and shared library (`vosk_api.h`, `libvosk.so`) are not tracked
-in Git and are temporarily still expected in the repository root for local
-builds until the migration to transcribe.cpp is complete. Both files are covered
-by `.gitignore`. If only the model files are needed, `task vosk.model`
-downloads the default models.
-
 If `portaudio` is not registered in the system pkg-config path, point
 `PKG_CONFIG_PATH` at its `.pc` file when running `go` or `task` commands.
 
@@ -73,12 +71,10 @@ task build   # task setup, task check, transcribe:native, build ./bin/sluhach
 ```
 
 `task build` produces `./bin/sluhach`. The binary links dynamically against
-`libtranscribe.so`, `libggml*.so`, `libportaudio.so` and, until the migration is
-complete, `libvosk.so`. `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler and linker
-at `third_party/transcribe/include` and `third_party/transcribe/lib` (and
-temporarily at the repository root for Vosk); the binary's RUNPATH includes
-`$ORIGIN` and `third_party/transcribe/lib`, so it also finds libraries placed
-next to it.
+`libtranscribe.so`, `libggml*.so` and `libportaudio.so`. `CGO_CFLAGS`/
+`CGO_LDFLAGS` point the compiler and linker at `third_party/transcribe/include`
+and `third_party/transcribe/lib`; the binary's RUNPATH includes `$ORIGIN` and
+`third_party/transcribe/lib`, so it also finds libraries placed next to it.
 
 ## Install
 
@@ -86,9 +82,12 @@ next to it.
 task build
 sudo install -Dm755 bin/sluhach /usr/local/bin/sluhach
 sudo cp -a third_party/transcribe/lib/lib*.so* /usr/local/lib/
-sudo cp -a libvosk.so /usr/lib/
 sudo ldconfig
 ```
+
+Alternatively, copy `third_party/transcribe/lib/lib*.so*` next to the binary
+(for example into `/usr/local/bin`) so it finds them through the `$ORIGIN`
+RUNPATH entry.
 
 ## Configuration
 
@@ -97,8 +96,17 @@ sudo ldconfig
 - `XDG_SESSION_TYPE` – required desktop session type.
 - `SLUHACH_MODEL_DIR` – optional models directory. Default:
   `~/.local/share/sluhach` (created on start).
+- `SLUHACH_BACKEND` – optional transcribe.cpp compute backend: `cpu` (default),
+  `auto`, `vulkan`, `cuda` or `metal`. Unknown values fail at startup. The
+  backend is fixed for the process once the engine is initialized.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
+- `HF_HUB_CACHE`, `HF_HOME` – Hugging Face cache locations. Models already
+  present in the cache (`~/.cache/huggingface/hub` by default) are picked up
+  without network access.
+
+The root `--cpu-only` flag overrides `SLUHACH_BACKEND` and forces the CPU
+backend for in-process recognition and for `service start`/`restart`.
 
 Local models live in `~/.local/share/sluhach` by default. The background
 service stores its private socket and log in `/tmp/sluhach-<uid>/`. No secrets
@@ -116,19 +124,19 @@ sluhach --help
 The main functionality is exposed via three top‑level commands:
 
 - `sluhach reco` – record from the microphone and recognize speech
-- `sluhach model` – manage speech recognition models
+- `sluhach model` – manage GGUF speech recognition models
 - `sluhach service` – manage the background warm-model service
 
 ---
 
 ## `reco` – record and recognize speech
 
-The `reco` command records from the default microphone and recognizes speech
-using a selected Vosk model.
+The `reco` command records from the default microphone and recognizes speech in
+batch mode using a selected GGUF model.
 
 By default it:
 
-- Uses the `vosk-model-small-ru-0.22` model
+- Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
 - Stops recording after several seconds of silence (configurable)
 - Prints the recognized text to the terminal
 - Copies the recognized text to the clipboard
@@ -146,10 +154,16 @@ Record from the microphone, recognize speech and copy text to the clipboard:
 sluhach reco
 ```
 
-Use an English model:
+Use the Russian GigaAM model from the catalog:
 
 ```bash
-sluhach reco -m vosk-model-en-us-0.22
+sluhach reco -m gigaam-v3-e2e-rnnt
+```
+
+Use a smaller multilingual Whisper model:
+
+```bash
+sluhach reco -m whisper-small
 ```
 
 Wait up to 8 seconds of silence before stopping recording:
@@ -164,13 +178,23 @@ Print the recognized text only (do not copy to clipboard):
 sluhach reco --no-paste
 ```
 
+Force the CPU backend:
+
+```bash
+sluhach reco --cpu-only
+```
+
 ### Flags
 
-- `-m, --model string` – model name to use
-  - Default: `vosk-model-small-ru-0.22`
+- `-m, --model string` – model name from the catalog (for example
+  `parakeet-tdt-0.6b-v3`, `whisper-small`, `gigaam-v3-e2e-rnnt`) or a path to a
+  `.gguf` file or directory
+  - Default: `parakeet-tdt-0.6b-v3`
 - `-w, --wait int` – seconds of silence before recording stops
   - Default: `5`
 - `--no-paste` – do not copy recognized text to the clipboard
+- `--cpu-only` – force the CPU backend (global flag, overrides
+  `SLUHACH_BACKEND`)
 
 During recording, `sluhach` prints a message indicating that it is listening
 and waiting for silence to stop. When recognition finishes, you will see the
@@ -182,13 +206,14 @@ If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
 the service uses the model it was configured with; `-m` switches the service to
 the requested model. When the service is not running, recognition runs
-in-process as usual.
+in-process as usual. If the service is already running, it keeps its configured
+compute backend.
 
 ---
 
 ## `service` – background warm-model service
 
-The `service` command manages a background daemon that preloads a speech
+The `service` command manages a background daemon that preloads a GGUF speech
 recognition model into memory on start, so the first recognition is warm. After
 30 minutes without recognition requests the model is unloaded from memory; the
 next request loads it again on demand. The daemon itself keeps running until it
@@ -196,8 +221,9 @@ is stopped.
 
 ```bash
 sluhach service start
-sluhach service --model vosk-model-ru-0.42 start
+sluhach service --model gigaam-v3-e2e-rnnt start
 sluhach service --idle-timeout 30m restart
+sluhach service --cpu-only start
 sluhach service stop
 ```
 
@@ -209,14 +235,18 @@ Commands:
 - `sluhach service stop` – stop the daemon and remove its private runtime
   directory.
 - `sluhach service restart` – restart the daemon. Options from the previous run
-  are preserved unless `--model` or `--idle-timeout` is passed explicitly.
+  are preserved unless `--model`, `--idle-timeout` or `--cpu-only` is passed
+  explicitly.
 
 Flags (persistent for all `service` subcommands):
 
-- `-m, --model string` – model to preload into memory
-  - Default: `vosk-model-small-ru-0.22`
+- `-m, --model string` – model name from the catalog or path to a `.gguf`
+  file/directory to preload into memory
+  - Default: `parakeet-tdt-0.6b-v3`
 - `--idle-timeout duration` – unload the model after this idle period
   - Default: `30m`
+- `--cpu-only` – force the CPU backend for the daemon (global flag, overrides
+  `SLUHACH_BACKEND`)
 
 The daemon listens on a private Unix socket in `/tmp/sluhach-<uid>/` and logs
 to `/tmp/sluhach-<uid>/service.log`. If the model cannot be preloaded, `start`
@@ -226,7 +256,7 @@ fails and the runtime directory is cleaned up.
 
 ## `model` – manage speech recognition models
 
-The `model` command groups subcommands for working with Vosk models.
+The `model` command groups subcommands for working with GGUF models.
 
 Aliases:
 
@@ -239,9 +269,82 @@ Run without subcommands to see help:
 sluhach model --help
 ```
 
+Models are installed under `~/.local/share/sluhach/<id>/<filename>.gguf` by
+default. Custom models can also be placed manually either as
+`<model-dir>/<name>/<file>.gguf` or as a flat `<model-dir>/<file>.gguf` file,
+and can be selected with `reco -m`.
+
+### `model avail` – list models available for download
+
+Show models available in the built‑in offline catalog. The catalog is embedded
+in the binary and requires no network access.
+
+```bash
+sluhach model avail
+```
+
+It includes five GGUF models:
+
+- `parakeet-tdt-0.6b-v3` – default; fast and accurate multilingual model
+- `parakeet-unified-en-0.6b` – best all‑around choice for English dictation
+- `whisper-large-v3-turbo` – accurate in many languages, slow without a GPU
+- `whisper-small` – wide language support in a relatively small model
+- `gigaam-v3-e2e-rnnt` – best for Russian dictation; English may be unreliable
+
+The output is a table with:
+
+- `#` – index number
+- `Lang` – language code or `multilingual`
+- `Name` – model name
+- `Size` – approximate size of the model
+- `Desc` – short description
+
+Use the `Name` from this list with `sluhach model load` to download a
+particular model.
+
+### `model load` – download a model
+
+Download a catalog GGUF model by name into the local models directory.
+
+```bash
+sluhach model load [name]
+
+# Examples
+sluhach model load whisper-small
+sluhach model load gigaam-v3-e2e-rnnt
+```
+
+Notes:
+
+- The model is fetched from Hugging Face (`handy-computer` repositories) with a
+  fallback to the Handy mirror (`blob.handy.computer`), with download progress
+  shown in the terminal.
+- The file is verified against the pinned SHA-256 checksum and installed as
+  `<model-dir>/<name>/<filename>.gguf` using a temporary file and atomic rename.
+- A file already present in the local Hugging Face cache is copied without
+  network access.
+- The command is idempotent: if the model is already installed with a valid
+  checksum, it succeeds without downloading again.
+- If an installed file has a mismatched checksum, the command fails with a hint
+  to run `sluhach model remove <name>` and retry.
+
+### `model remove` – remove a model
+
+Remove a previously downloaded or locally placed model from the local models
+directory.
+
+```bash
+sluhach model remove [name]
+
+# Example
+sluhach model remove whisper-small
+```
+
+Only local files are deleted; no remote resources are affected.
+
 ### `model list` – list installed models
 
-Show models that are already downloaded and available locally.
+Show models that are already downloaded or placed locally.
 
 ```bash
 sluhach model list
@@ -251,78 +354,35 @@ This inspects the local models directory and prints a table with:
 
 - `#` – index number
 - `Name` – model name
-- `Path` – filesystem path to the model
+- `Path` – filesystem path to the model file
 
-### `model load` – download a model
-
-Download and unpack a Vosk model by name into the local models directory.
-
-```bash
-sluhach model load [name]
-
-# Examples
-sluhach model load vosk-model-small-ru-0.22
-sluhach model load vosk-model-en-us-0.22
-```
-
-Notes:
-
-- The model archive is fetched from a configured base URL and extracted into
-  the local models directory.
-- If the model is already present, the command returns an error.
-
-### `model remove` – remove a model
-
-Remove a previously downloaded model from the local models directory.
-
-```bash
-sluhach model remove [name]
-
-# Example
-sluhach model remove vosk-model-small-ru-0.22
-```
-
-Only local files are deleted; no remote resources are affected.
-
-### `model avail` – list models available for download
-
-Show models that are available for download from the remote repository.
-
-```bash
-sluhach model avail
-```
-
-The output is a table with:
-
-- `#` – index number
-- `Lang` – language code
-- `Name` – model name
-- `Size` – approximate size of the model
-- `Desc` – short description
-
-Use the `Name` from this list with `sluhach model load` to download a
-particular model.
+Both catalog/directory layouts (`<model-dir>/<name>/<file>.gguf`) and flat
+custom files (`<model-dir>/<file>.gguf`) are listed.
 
 ---
 
 ## Deviations from AGENTS.md
 
 - **CGO is required (`CGO_ENABLED=1`)**, so the binary is not fully static:
-  it uses cgo for `portaudio`, `libtranscribe.so` and temporarily `libvosk.so`.
-  `LDFLAGS` therefore does not include `-extldflags '-static'`; `-tags netgo`,
-  `-trimpath`, `-w`, `-s`, `-buildid=` and the `GCFLAGS` from the template are
-  kept.
+  it uses cgo for `portaudio` and `libtranscribe.so`. `LDFLAGS` therefore does
+  not include `-extldflags '-static'`; `-tags netgo`, `-trimpath`, `-w`, `-s`,
+  `-buildid=` and the `GCFLAGS` from the template are kept.
 - **`internal/sluhach` is the wiring package**: it assembles configuration,
   engine, model manager, background service and the CLI command tree. Business
   logic lives in `internal/*` and `pkg/*`.
-- **Temporary Vosk wiring** until the migration is complete: `Taskfile.yml`
-  keeps repository-root `-I`/`-L`/rpath flags for `vosk_api.h`/`libvosk.so`.
-  The CGO link line uses `-l:libstdc++.so.6` instead of `-lstdc++` so local
-  builds work with the runtime package alone.
+- **`-l:libstdc++.so.6` instead of `-lstdc++`**: the CGO link line names the
+  runtime library explicitly so local builds work with the runtime package alone.
+- **transcribe.cpp is linked as a shared library**: the public C headers are
+  pinned in `third_party/transcribe/include`; the prebuilt or CMake-built
+  libraries live in ignored `third_party/transcribe/lib`.
 
 ## Notes
 
-- All recognition runs locally using Vosk models; an internet connection is
-  only required when downloading new models (depending on your configuration).
+- All recognition runs locally using transcribe.cpp and GGUF models; an internet
+  connection is only required when downloading new models (depending on your
+  configuration).
+- The transcribe.cpp backend is fixed for the lifetime of a process. Changing
+  `SLUHACH_BACKEND` affects new `reco` processes and `service start`/`restart`;
+  use `service restart` to apply a different backend to a running service.
 - Clipboard and notifications depend on the underlying OS support and may
   behave slightly differently across platforms.
