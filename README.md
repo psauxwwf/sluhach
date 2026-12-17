@@ -17,6 +17,8 @@ background service that keeps a model warm in memory.
 - Fully local batch recognition with transcribe.cpp and GGUF models (no external
   API calls)
 - Automatic stop after a period of silence
+- Stop recording early by running `sluhach recognize` again (or pressing the same
+  keybinding)
 - Print recognized text to the terminal
 - Optional copying of recognized text to the system clipboard
 - Desktop notifications on recording start and finish
@@ -89,6 +91,12 @@ copies the result to the clipboard and sends desktop notifications, so it works
 without a terminal window. Use an absolute path to the binary in the command;
 GNOME starts shortcuts with a minimal `PATH`.
 
+The shortcut works as a toggle: press it once to start recording, then press it
+again while recording is active to stop the recording immediately and recognize
+the audio captured so far. The process started by the first press still prints,
+copies the text and sends the finish notification; the second press only
+requests the stop.
+
 Optionally start the warm-model service first:
 
 ```bash
@@ -147,9 +155,11 @@ The root `--cpu-only` flag overrides `SLUHACH_BACKEND` and forces the CPU
 backend for in-process recognition and for `service start`/`restart`.
 
 Local models live in `~/.local/share/sluhach` by default. The background
-service stores its private socket and log in `/tmp/sluhach-<uid>/`. No secrets
-are stored in the repository; `.env.example` contains local example values and
-`.env` is ignored if you source one locally.
+service stores its private socket and log in `/tmp/sluhach-<uid>/`. In-process
+recording uses a private control socket in `/tmp/sluhach-<uid>-record/` so a
+second `recognize` invocation can stop it. No secrets are stored in the
+repository; `.env.example` contains local example values and `.env` is ignored
+if you source one locally.
 
 ## Basic Usage
 
@@ -176,6 +186,7 @@ By default it:
 
 - Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
 - Stops recording after several seconds of silence (configurable)
+- Stops recording early when `sluhach recognize` is run again while recording
 - Prints the recognized text to the terminal
 - Copies the recognized text to the clipboard
 
@@ -223,6 +234,13 @@ Force the CPU backend:
 sluhach recognize --cpu-only
 ```
 
+Stop an active recording early without waiting for silence by invoking the same
+command again (for example by pressing the bound shortcut again):
+
+```bash
+sluhach recognize
+```
+
 ### Flags
 
 - `-m, --model string` – model name from the catalog (for example
@@ -236,8 +254,11 @@ sluhach recognize --cpu-only
   `SLUHACH_BACKEND`)
 
 During recording, `sluhach` prints a message indicating that it is listening
-and waiting for silence to stop. When recognition finishes, you will see the
-recognized text in the terminal and, unless `--no-paste` is used, a message
+and waiting for silence to stop. Running `sluhach recognize` again while
+recording is active stops capture immediately and transcribes the audio
+captured so far; the second invocation prints `⏹️ stopping recording` and exits,
+while the first one handles the result. When recognition finishes, you will see
+the recognized text in the terminal and, unless `--no-paste` is used, a message
 confirming that the text was copied to the clipboard. Desktop notifications
 are also shown for recording start and finish.
 

@@ -19,6 +19,11 @@ const (
 	defaultMaxDuration = 5 * time.Minute
 )
 
+// ErrStopRequested is a context cancellation cause that asks Recognize to stop
+// recording early and transcribe the audio captured so far. Unlike ordinary
+// context cancellation, it is not an error.
+var ErrStopRequested = errors.New("stop recording requested")
+
 // transcriptionSession is the subset of *transcribe.Session used for
 // recognition; tests replace it with a fake.
 type transcriptionSession interface {
@@ -120,6 +125,8 @@ func (s *Recognizer) loadModel(name string, backend transcribe.Backend) (*transc
 // Recognize records audio from the default microphone and recognizes speech
 // with model. Recording stops after wait seconds of silence following detected
 // speech, after the maximum recording duration, or when ctx is canceled.
+// Canceling ctx with ErrStopRequested as the cause stops recording immediately
+// and still transcribes the audio captured so far.
 // Leading silence never triggers the silence timer. If no speech is detected
 // (or the buffer is empty), Recognize returns an empty string without invoking
 // the transcription engine.
@@ -131,6 +138,9 @@ func (s *Recognizer) Recognize(ctx context.Context, model *transcribe.Model, wai
 		return "", fmt.Errorf("wait must not be negative: %d", wait)
 	}
 	if err := ctx.Err(); err != nil {
+		if stopRequested(ctx) {
+			return "", nil
+		}
 		return "", err
 	}
 	caps, err := s.capabilities(model)
@@ -189,33 +199,61 @@ func (s *Recognizer) record(ctx context.Context, wait int) (recording, error) {
 
 	detector := newSilenceDetector(s.silenceThreshold, time.Duration(wait)*time.Second)
 	maxSamples := samplesForDuration(s.maxDuration)
-	var (
-		buffer []float32
-	)
+	var buffer []float32
+
+	// accept appends a chunk and reports whether recording should stop.
+	accept := func(chunk audioChunk) bool {
+		accepted := chunk.samples
+		limitReached := false
+		if maxSamples > 0 && len(buffer)+len(accepted) >= maxSamples {
+			remaining := max(maxSamples-len(buffer), 0)
+			if remaining < len(accepted) {
+				accepted = accepted[:remaining]
+			}
+			limitReached = true
+		}
+		if len(accepted) > 0 {
+			buffer = append(buffer, accepted...)
+			acceptedEnd := chunk.at.Add(-samplesDuration(len(chunk.samples) - len(accepted)))
+			if detector.feed(accepted, acceptedEnd) {
+				return true
+			}
+		}
+		return limitReached
+	}
+	// Keep audio already delivered by the capture callback when another
+	// invocation requests an early stop.
+	drain := func() {
+		for {
+			select {
+			case chunk := <-chunks:
+				if accept(chunk) {
+					return
+				}
+			default:
+				return
+			}
+		}
+	}
 
 loop:
 	for {
+		if err := ctx.Err(); err != nil {
+			if stopRequested(ctx) {
+				drain()
+				break loop
+			}
+			return recording{}, err
+		}
 		select {
 		case <-ctx.Done():
+			if stopRequested(ctx) {
+				drain()
+				break loop
+			}
 			return recording{}, ctx.Err()
 		case chunk := <-chunks:
-			accepted := chunk.samples
-			limitReached := false
-			if maxSamples > 0 && len(buffer)+len(accepted) >= maxSamples {
-				remaining := max(maxSamples-len(buffer), 0)
-				if remaining < len(accepted) {
-					accepted = accepted[:remaining]
-				}
-				limitReached = true
-			}
-			if len(accepted) > 0 {
-				buffer = append(buffer, accepted...)
-				acceptedEnd := chunk.at.Add(-samplesDuration(len(chunk.samples) - len(accepted)))
-				if detector.feed(accepted, acceptedEnd) {
-					break loop
-				}
-			}
-			if limitReached {
+			if accept(chunk) {
 				break loop
 			}
 		}
@@ -233,7 +271,7 @@ func (s *Recognizer) transcribe(
 	samples []float32,
 	caps transcribe.Capabilities,
 ) (string, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && !stopRequested(ctx) {
 		return "", err
 	}
 	parts := splitAudio(samples, caps.MaxAudioMillis)
@@ -245,7 +283,7 @@ func (s *Recognizer) transcribe(
 
 	texts := make([]string, 0, len(parts))
 	for i, part := range parts {
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil && !stopRequested(ctx) {
 			return "", err
 		}
 		text, err := session.Transcribe(part)
@@ -257,6 +295,11 @@ func (s *Recognizer) transcribe(
 		}
 	}
 	return strings.Join(texts, " "), nil
+}
+
+// stopRequested reports whether ctx was canceled with ErrStopRequested.
+func stopRequested(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrStopRequested)
 }
 
 // splitAudio splits samples into chunks no longer than maxAudioMillis at 16 kHz.

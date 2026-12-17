@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"sluhach/pkg/stt"
 )
 
 // RunDaemon runs the background daemon. The ready file receives the startup
@@ -131,6 +133,8 @@ type daemon struct {
 	lastUsed time.Time
 	busy     bool
 	touch    chan struct{}
+
+	activeCancel context.CancelCauseFunc
 }
 
 func (d *daemon) accept(ctx context.Context, listener net.Listener) {
@@ -160,6 +164,9 @@ func (d *daemon) handle(ctx context.Context, conn net.Conn) {
 		d.writeReply(conn, response)
 		d.cancel()
 		return
+	case "stop-recording":
+		response.Stopped = d.stopRecording()
+		response.LoadedModel = d.engine.Loaded()
 	case "recognize":
 		model := req.Model
 		if model == "" {
@@ -188,7 +195,28 @@ func (d *daemon) writeReply(conn net.Conn, reply Reply) {
 func (d *daemon) recognize(ctx context.Context, model string, wait int) (string, error) {
 	d.recognizeMu.Lock()
 	defer d.recognizeMu.Unlock()
-	return d.engine.Recognize(ctx, model, wait)
+	recCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(context.Canceled)
+	d.mu.Lock()
+	d.activeCancel = cancel
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.activeCancel = nil
+		d.mu.Unlock()
+	}()
+	return d.engine.Recognize(recCtx, model, wait)
+}
+
+func (d *daemon) stopRecording() bool {
+	d.mu.Lock()
+	cancel := d.activeCancel
+	d.mu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel(stt.ErrStopRequested)
+	return true
 }
 
 func (d *daemon) beginUse() {

@@ -389,6 +389,72 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 	}
 }
 
+func TestRecognizeStopRequestedDuringRecordingTranscribes(t *testing.T) {
+	started := make(chan struct{})
+	capture := &fakeCapture{startedCh: started}
+	session := &fakeSession{texts: []string{"stopped early"}}
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	type result struct {
+		text string
+		err  error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
+		resultCh <- result{text: text, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture did not start")
+	}
+	capture.send(audioChunk{
+		samples: constantSamples(0.1, silenceWindowSamples),
+		at:      time.Unix(0, 0).Add(20 * time.Millisecond),
+	})
+	cancel(ErrStopRequested)
+
+	res := <-resultCh
+	if res.err != nil {
+		t.Fatalf("Recognize error = %v", res.err)
+	}
+	if res.text != "stopped early" {
+		t.Fatalf("Recognize text = %q, want %q", res.text, "stopped early")
+	}
+	if *created != 1 {
+		t.Fatalf("sessions created = %d, want 1", *created)
+	}
+	_, stopped, stopCalls := capture.state()
+	if !stopped || stopCalls != 1 {
+		t.Fatalf("capture stopped=%v stopCalls=%d, want stopped with 1 stop call", stopped, stopCalls)
+	}
+}
+
+func TestRecognizeStopRequestedBeforeRecording(t *testing.T) {
+	capture := &fakeCapture{}
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrStopRequested)
+
+	text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
+	if err != nil {
+		t.Fatalf("Recognize error = %v", err)
+	}
+	if text != "" {
+		t.Fatalf("Recognize text = %q, want empty", text)
+	}
+	started, stopped, _ := capture.state()
+	if started || stopped {
+		t.Fatalf("capture started=%v stopped=%v, want untouched", started, stopped)
+	}
+	if *created != 0 {
+		t.Fatalf("sessions created = %d, want 0", *created)
+	}
+}
+
 func TestRecognizePreCanceledContext(t *testing.T) {
 	capture := &fakeCapture{}
 	s, _ := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})

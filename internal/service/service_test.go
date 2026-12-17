@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"sluhach/pkg/stt"
 )
 
 func TestMain(m *testing.M) {
@@ -67,6 +69,13 @@ func (f *fakeEngine) Recognize(ctx context.Context, model string, wait int) (str
 	}
 	if wait == 42 {
 		time.Sleep(500 * time.Millisecond)
+	}
+	if wait == 77 {
+		<-ctx.Done()
+		if errors.Is(context.Cause(ctx), stt.ErrStopRequested) {
+			return "stopped:" + model, nil
+		}
+		return "", ctx.Err()
 	}
 	return fmt.Sprintf("text:%s:%d", model, wait), nil
 }
@@ -314,6 +323,55 @@ func TestModelStaysLoadedWhileRecognizing(t *testing.T) {
 	}
 	if info.LoadedModel != "model-a" {
 		t.Fatalf("model unloaded during recognition: %+v", info)
+	}
+}
+
+func TestStopRecordingStopsActiveRecognition(t *testing.T) {
+	root := t.TempDir()
+	svc := New(root)
+	ctx := context.Background()
+	if _, _, err := svc.Start(ctx, testOptions(t)); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		_ = svc.Stop(context.Background())
+	}()
+
+	if stopped, err := svc.StopRecording(ctx); err != nil || stopped {
+		t.Fatalf("stop when idle = (%v, %v), want (false, nil)", stopped, err)
+	}
+
+	type result struct {
+		text string
+		err  error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		text, err := svc.Recognize(ctx, "", 77)
+		resultCh <- result{text, err}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		stopped, err := svc.StopRecording(ctx)
+		if err != nil {
+			t.Fatalf("stop recording: %v", err)
+		}
+		if stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recognition did not become active")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	res := <-resultCh
+	if res.err != nil || res.text != "stopped:model-a" {
+		t.Fatalf("active recognition = (%q, %v), want (stopped:model-a, nil)", res.text, res.err)
+	}
+	if stopped, err := svc.StopRecording(ctx); err != nil || stopped {
+		t.Fatalf("stop after recognition = (%v, %v), want (false, nil)", stopped, err)
 	}
 }
 

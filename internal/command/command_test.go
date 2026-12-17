@@ -11,17 +11,20 @@ import (
 
 	"sluhach/internal/service"
 	"sluhach/pkg/models"
+	"sluhach/pkg/stt"
 	"sluhach/pkg/transcribe"
 )
 
 type fakeRecognizer struct {
-	text    string
-	err     error
-	block   bool
-	called  bool
-	model   string
-	wait    int
-	backend transcribe.Backend
+	text     string
+	stopText string
+	err      error
+	block    bool
+	called   bool
+	calledCh chan struct{}
+	model    string
+	wait     int
+	backend  transcribe.Backend
 }
 
 func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend) (string, error) {
@@ -29,8 +32,17 @@ func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, back
 	f.model = model
 	f.wait = wait
 	f.backend = backend
+	if f.calledCh != nil {
+		select {
+		case f.calledCh <- struct{}{}:
+		default:
+		}
+	}
 	if f.block {
 		<-ctx.Done()
+		if errors.Is(context.Cause(ctx), stt.ErrStopRequested) {
+			return f.stopText, nil
+		}
 		return "", ctx.Err()
 	}
 	return f.text, f.err
@@ -71,25 +83,27 @@ func (f *fakeManager) List(context.Context) ([]models.Model, error) {
 }
 
 type fakeService struct {
-	infoReply       service.Reply
-	infoErr         error
-	recognizeText   string
-	recognizeErr    error
-	recognizeModel  string
-	recognizeWait   int
-	reply           service.Reply
-	alreadyRunning  bool
-	startErr        error
-	stopErr         error
-	restartReply    service.Reply
-	restartErr      error
-	startOpts       service.Options
-	restartOpts     service.Options
-	restartChanged  service.OptionChanges
-	recognizeCalled bool
-	startCalled     bool
-	stopCalled      bool
-	restartCalled   bool
+	infoReply        service.Reply
+	infoErr          error
+	recognizeText    string
+	recognizeErr     error
+	recognizeModel   string
+	recognizeWait    int
+	stopRecording    bool
+	stopRecordingErr error
+	reply            service.Reply
+	alreadyRunning   bool
+	startErr         error
+	stopErr          error
+	restartReply     service.Reply
+	restartErr       error
+	startOpts        service.Options
+	restartOpts      service.Options
+	restartChanged   service.OptionChanges
+	recognizeCalled  bool
+	startCalled      bool
+	stopCalled       bool
+	restartCalled    bool
 }
 
 func (f *fakeService) Info(context.Context) (service.Reply, error) {
@@ -101,6 +115,10 @@ func (f *fakeService) Recognize(_ context.Context, model string, wait int) (stri
 	f.recognizeModel = model
 	f.recognizeWait = wait
 	return f.recognizeText, f.recognizeErr
+}
+
+func (f *fakeService) StopRecording(context.Context) (bool, error) {
+	return f.stopRecording, f.stopRecordingErr
 }
 
 func (f *fakeService) Start(_ context.Context, opts service.Options) (service.Reply, bool, error) {
@@ -144,10 +162,11 @@ func newTestDeps(t *testing.T) *testDeps {
 		svc:    &fakeService{infoErr: service.ErrNotRunning},
 	}
 	td.deps = Deps{
-		Recognizer: td.rec,
-		Models:     td.models,
-		Service:    td.svc,
-		ModelDir:   t.TempDir(),
+		Recognizer:  td.rec,
+		Models:      td.models,
+		Service:     td.svc,
+		ModelDir:    t.TempDir(),
+		ControlRoot: t.TempDir(),
 		Notify: func(title, body string) error {
 			td.notify = append(td.notify, title+":"+body)
 			return nil
@@ -402,6 +421,69 @@ func TestRecognizeUsesRunningService(t *testing.T) {
 	})
 }
 
+func TestRecognizeSecondInvocationStopsRecording(t *testing.T) {
+	td := newTestDeps(t)
+	td.rec.block = true
+	td.rec.stopText = "stopped early"
+	td.rec.calledCh = make(chan struct{}, 1)
+
+	type result struct {
+		out string
+		err error
+	}
+	firstCh := make(chan result, 1)
+	go func() {
+		out, err := execute(t, td.deps, "recognize", "--no-paste")
+		firstCh <- result{out, err}
+	}()
+
+	select {
+	case <-td.rec.calledCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first recognize did not call recognizer")
+	}
+	secondOut, err := execute(t, td.deps, "recognize", "--no-paste")
+	if err != nil {
+		t.Fatalf("second recognize: %v", err)
+	}
+	if !strings.Contains(secondOut, recordStopped) {
+		t.Fatalf("second output = %q, want stopping message", secondOut)
+	}
+	first := <-firstCh
+	if first.err != nil {
+		t.Fatalf("first recognize: %v", first.err)
+	}
+	if !strings.Contains(first.out, "stopped early") {
+		t.Fatalf("first output = %q", first.out)
+	}
+	if len(td.notify) != 2 || !strings.HasPrefix(td.notify[0], recordStarted) || !strings.HasPrefix(td.notify[1], recordFinished) {
+		t.Fatalf("notify = %v", td.notify)
+	}
+}
+
+func TestRecognizeStopsServiceRecording(t *testing.T) {
+	td := newTestDeps(t)
+	td.svc.infoErr = nil
+	td.svc.stopRecording = true
+
+	out, err := execute(t, td.deps, "recognize", "--no-paste")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(out, recordStopped) {
+		t.Fatalf("output = %q, want stopping message", out)
+	}
+	if td.svc.recognizeCalled {
+		t.Fatal("service.Recognize called while stopping recording")
+	}
+	if td.rec.called {
+		t.Fatal("local recognizer called while stopping service recording")
+	}
+	if len(td.notify) != 0 {
+		t.Fatalf("notify = %v, want no notifications when stopping", td.notify)
+	}
+}
+
 func TestRecognizeFallsBackWhenServiceStops(t *testing.T) {
 	td := newTestDeps(t)
 	td.svc.infoErr = nil
@@ -470,6 +552,14 @@ func TestRecognizeErrors(t *testing.T) {
 				td.svc.infoErr = errors.New("boom")
 			},
 			wantErr: "contact service",
+		},
+		{
+			name: "stop service recording",
+			setup: func(td *testDeps) {
+				td.svc.infoErr = nil
+				td.svc.stopRecordingErr = errors.New("stop failed")
+			},
+			wantErr: "stop recording",
 		},
 		{
 			name: "recognize",

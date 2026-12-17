@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"sluhach/internal/recordctl"
 	"sluhach/internal/service"
 	"sluhach/pkg/clipboard"
 	"sluhach/pkg/models"
@@ -25,6 +26,7 @@ const (
 
 	recordStarted  = "▶️ recording started"
 	recordFinished = "⏹️ recording finished"
+	recordStopped  = "⏹️ stopping recording"
 	copiedToClip   = "📋 text copied to clipboard"
 	listen         = "🎤 listening"
 
@@ -59,6 +61,9 @@ type Service interface {
 	// Recognize asks the daemon to recognize speech using model (or its
 	// configured default when model is empty).
 	Recognize(ctx context.Context, model string, wait int) (string, error)
+	// StopRecording asks the daemon to stop the active recording early and
+	// reports whether a recognition was active.
+	StopRecording(ctx context.Context) (bool, error)
 	// Start starts the daemon and reports whether it was already running.
 	Start(ctx context.Context, opts service.Options) (service.Reply, bool, error)
 	// Stop stops the daemon.
@@ -78,6 +83,9 @@ type Deps struct {
 	Service Service
 	// ModelDir is the local models directory passed to the service.
 	ModelDir string
+	// ControlRoot is the directory for the in-process recording control
+	// socket. An empty value uses the system temporary directory.
+	ControlRoot string
 	// Backend is the configured transcribe.cpp compute backend.
 	Backend transcribe.Backend
 	// Notify shows desktop notifications.
@@ -185,6 +193,10 @@ By default:
   - stops recording after several seconds of silence (see the --wait flag)
   - prints the recognized text to the terminal and copies it to the clipboard
 
+Run "sluhach recognize" again while it is recording to stop recording early
+and recognize the audio captured so far. This also works with a keyboard
+shortcut bound to the command.
+
 The -m flag accepts a model name from the catalog (for example
 parakeet-tdt-0.6b-v3, whisper-small, gigaam-v3-e2e-rnnt) or a path to a
 .gguf file or directory.
@@ -225,7 +237,7 @@ Examples:
 	return recognize
 }
 
-func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, output io.Writer) error {
+func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, output io.Writer) (err error) {
 	if cfg.Model == "" {
 		return errors.New("model must not be empty")
 	}
@@ -242,6 +254,49 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		}
 	}
 
+	var session *recordctl.Session
+	defer func() {
+		if session == nil {
+			return
+		}
+		if closeErr := session.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close recording control: %w", closeErr))
+		}
+	}()
+	startLocal := func() (bool, error) {
+		s, stopped, beginErr := recordctl.Begin(ctx, cmd.deps.ControlRoot)
+		if beginErr != nil {
+			return false, fmt.Errorf("coordinate recording: %w", beginErr)
+		}
+		if stopped {
+			return true, nil
+		}
+		session = s
+		ctx = s.Context()
+		return false, nil
+	}
+
+	if useService {
+		stopped, stopErr := cmd.deps.Service.StopRecording(ctx)
+		switch {
+		case errors.Is(stopErr, service.ErrNotRunning):
+			useService = false
+		case stopErr != nil:
+			return fmt.Errorf("stop recording: %w", stopErr)
+		case stopped:
+			return cmd.writeRecordingStopped(output)
+		}
+	}
+	if !useService {
+		stopped, err := startLocal()
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return cmd.writeRecordingStopped(output)
+		}
+	}
+
 	if _, err := fmt.Fprintln(output, listen, fmt.Sprintf("(waiting for %d seconds of silence to stop)", cfg.Wait)); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
@@ -249,10 +304,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		return fmt.Errorf("notify recording start: %w", err)
 	}
 
-	var (
-		out string
-		err error
-	)
+	var out string
 	if useService {
 		requested := ""
 		if cfg.ModelChanged {
@@ -266,6 +318,15 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		}
 	}
 	if !useService {
+		if session == nil {
+			stopped, beginErr := startLocal()
+			if beginErr != nil {
+				return beginErr
+			}
+			if stopped {
+				return cmd.writeRecordingStopped(output)
+			}
+		}
 		out, err = cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend)
 		if err != nil {
 			return fmt.Errorf("recognize: %w", err)
@@ -288,6 +349,13 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	}
 	if err := cmd.deps.Notify(recordFinished, out); err != nil {
 		return fmt.Errorf("notify recording finish: %w", err)
+	}
+	return nil
+}
+
+func (cmd *command) writeRecordingStopped(output io.Writer) error {
+	if _, err := fmt.Fprintln(output, recordStopped); err != nil {
+		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
 }

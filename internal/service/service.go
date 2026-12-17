@@ -79,6 +79,7 @@ type Reply struct {
 	PID         int     `json:"pid,omitempty"`
 	LoadedModel string  `json:"loaded_model,omitempty"`
 	Text        string  `json:"text,omitempty"`
+	Stopped     bool    `json:"stopped,omitempty"`
 	Options     Options `json:"options"`
 }
 
@@ -136,6 +137,17 @@ func (s *Service) Recognize(ctx context.Context, model string, wait int) (string
 		return "", err
 	}
 	return reply.Text, nil
+}
+
+// StopRecording asks the daemon to stop the active recognition's recording
+// early and transcribe the audio captured so far. It reports whether a
+// recognition was active.
+func (s *Service) StopRecording(ctx context.Context) (bool, error) {
+	reply, err := s.request(ctx, s.socketPath(), Request{Action: "stop-recording"}, requestTimeout)
+	if err != nil {
+		return false, err
+	}
+	return reply.Stopped, nil
 }
 
 // Start starts the background daemon and preloads the configured model. The
