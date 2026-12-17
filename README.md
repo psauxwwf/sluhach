@@ -82,6 +82,50 @@ Alternatively, copy `third_party/transcribe/lib/lib*.so*` next to the binary
 (for example into `/usr/local/bin`) so it finds them through the `$ORIGIN`
 RUNPATH entry. `task release` does this packaging automatically.
 
+## GNOME keybinding (gsettings)
+
+You can bind `sluhach recognize` to a GNOME keyboard shortcut. Recognition
+copies the result to the clipboard and sends desktop notifications, so it works
+without a terminal window. Use an absolute path to the binary in the command;
+GNOME starts shortcuts with a minimal `PATH`.
+
+Optionally start the warm-model service first:
+
+```bash
+sluhach service start
+```
+
+The example below adds `Super+Alt+R` to run `sluhach recognize`. It appends the
+binding to the existing custom keybindings rather than replacing them:
+
+```bash
+CUSTOM_PATH='/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach/'
+CUSTOM_SCHEMA='org.gnome.settings-daemon.plugins.media-keys.custom-keybinding'
+COMMAND='/usr/local/bin/sluhach recognize'
+BINDING='<Super><Alt>r'
+
+current=$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings)
+current=${current#@as }
+if [[ "$current" == *"'$CUSTOM_PATH'"* ]]; then
+  custom_keybindings="$current"
+elif [ "$current" = "[]" ]; then
+  custom_keybindings="['$CUSTOM_PATH']"
+else
+  custom_keybindings="${current%]}, '$CUSTOM_PATH']"
+fi
+gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "$custom_keybindings"
+
+gsettings set "${CUSTOM_SCHEMA}:${CUSTOM_PATH}" name 'sluhach recognize'
+gsettings set "${CUSTOM_SCHEMA}:${CUSTOM_PATH}" command "$COMMAND"
+gsettings set "${CUSTOM_SCHEMA}:${CUSTOM_PATH}" binding "$BINDING"
+```
+
+Adjust `COMMAND` if `sluhach` is installed elsewhere, and change `BINDING` if
+`Super+Alt+R` conflicts with another shortcut. To add another shortcut, use a
+unique `CUSTOM_PATH` (for example
+`/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach_cpu/`).
+The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
+
 ## Configuration
 
 `sluhach` reads its runtime settings from the environment:
