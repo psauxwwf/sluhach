@@ -241,12 +241,12 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"sluhach", "recognize", "models", "service", "--cpu-only", "transcribe.cpp"},
+			want: []string{"sluhach", "recognize", "models", "service", "--cpu-only", "sluhach.yaml", "transcribe.cpp"},
 		},
 		{
 			name: "recognize",
 			args: []string{"recognize", "--help"},
-			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "--language", "Russian", "Ctrl+C", models.DefaultModel},
+			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "--language", "sluhach.yaml", "Ctrl+C", models.DefaultModel},
 		},
 		{
 			name: "models",
@@ -266,7 +266,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "service",
 			args: []string{"service", "--help"},
-			want: []string{"--model", "--idle-timeout", "--input", "--language", "start", "stop", "restart"},
+			want: []string{"--model", "--idle-timeout", "--input", "--language", "sluhach.yaml", "start", "stop", "restart"},
 		},
 		{
 			name: "service start",
@@ -516,6 +516,32 @@ func TestRecognizeInputSelection(t *testing.T) {
 		}
 		if td.svc.recognizeInput != "" {
 			t.Fatalf("service input = %q, want empty", td.svc.recognizeInput)
+		}
+	})
+
+	t.Run("source alias resolves to configured input", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Sources = map[string]string{"headset": "Nothing Ear (3)"}
+		if _, err := execute(t, td.deps, "recognize", "--input", "headset", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.input != "Nothing Ear (3)" {
+			t.Fatalf("recognizer input = %q, want Nothing Ear (3)", td.rec.input)
+		}
+		if len(td.prepared) != 1 || td.prepared[0] != "Nothing Ear (3)" {
+			t.Fatalf("prepared = %v, want [Nothing Ear (3)]", td.prepared)
+		}
+	})
+
+	t.Run("configured input alias resolves", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Sources = map[string]string{"laptop": "Starship Analog"}
+		td.deps.Input = "laptop"
+		if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.input != "Starship Analog" {
+			t.Fatalf("recognizer input = %q, want Starship Analog", td.rec.input)
 		}
 	})
 }
@@ -1007,6 +1033,38 @@ func TestModelCommands(t *testing.T) {
 	})
 }
 
+func TestConfiguredDefaults(t *testing.T) {
+	td := newTestDeps(t)
+	td.deps.Model = "configured-model"
+	td.deps.Wait = 9
+	td.deps.IdleTimeout = 3 * time.Minute
+	td.deps.Input = "headset"
+	td.deps.Sources = map[string]string{"headset": "Nothing Ear (3)"}
+
+	if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+		t.Fatalf("recognize: %v", err)
+	}
+	if td.rec.model != "configured-model" || td.rec.wait != 9 || td.rec.input != "Nothing Ear (3)" {
+		t.Fatalf("recognizer model=%q wait=%d input=%q", td.rec.model, td.rec.wait, td.rec.input)
+	}
+
+	td = newTestDeps(t)
+	td.deps.Model = "configured-model"
+	td.deps.IdleTimeout = 3 * time.Minute
+	td.deps.Input = "headset"
+	td.deps.Sources = map[string]string{"headset": "Nothing Ear (3)"}
+	td.svc.reply = service.Reply{PID: 1, Options: service.Options{Model: "configured-model"}}
+	if _, err := execute(t, td.deps, "service", "start"); err != nil {
+		t.Fatalf("service start: %v", err)
+	}
+	if td.svc.startOpts.Model != "configured-model" ||
+		td.svc.startOpts.IdleTimeout != 3*time.Minute ||
+		td.svc.startOpts.Input != "Nothing Ear (3)" ||
+		td.svc.startOpts.Language != "ru" {
+		t.Fatalf("start opts = %+v", td.svc.startOpts)
+	}
+}
+
 func TestServiceCommands(t *testing.T) {
 	reply := service.Reply{PID: 123, Options: service.Options{Model: "model-a"}}
 
@@ -1100,6 +1158,16 @@ func TestServiceCommands(t *testing.T) {
 		}
 		if !td.svc.restartChanged.Input || td.svc.restartOpts.Input != "new-mic" {
 			t.Fatalf("restart input changed=%v opts=%q", td.svc.restartChanged.Input, td.svc.restartOpts.Input)
+		}
+
+		td = newTestDeps(t)
+		td.deps.Sources = map[string]string{"headset": "Nothing Ear (3)"}
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "--input", "headset", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Input != "Nothing Ear (3)" {
+			t.Fatalf("alias input = %q, want Nothing Ear (3)", td.svc.startOpts.Input)
 		}
 	})
 

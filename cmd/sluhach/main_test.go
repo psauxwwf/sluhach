@@ -15,8 +15,10 @@ import (
 func testCommand(t *testing.T, out io.Writer) *cobra.Command {
 	t.Helper()
 	cfg := &config.Config{
-		SessionType: "test",
-		ModelDir:    t.TempDir(),
+		ModelDir: t.TempDir(),
+		Service: config.Service{
+			RuntimeDir: t.TempDir(),
+		},
 	}
 	return rootCmd(cfg, out)
 }

@@ -34,11 +34,11 @@ func (cmd *command) serviceCmd() *cobra.Command {
 		Long: `Manage the background service that keeps a model warm in memory.
 
 The service preloads the selected GGUF model using the configured transcribe.cpp
-backend (SLUHACH_BACKEND or --cpu-only) and unloads it after the configured idle
-timeout. Recognitions run through the service while it is running and fall back
-to in-process recognition otherwise. The --input flag (or SLUHACH_INPUT) sets the
-default microphone input device for recognition requests, and --language (or
-SLUHACH_LANGUAGE, default ru) sets the default recognition language.`,
+backend and unloads it after the configured idle timeout. Recognitions run
+through the service while it is running and fall back to in-process recognition
+otherwise. Defaults come from ~/.config/sluhach/sluhach.yaml; flags override
+them for the service. The --input flag sets the default microphone input device
+for recognition requests, and --language sets the default recognition language.`,
 		Example: `  sluhach service start
   sluhach service --model gigaam-v3-e2e-rnnt start
   sluhach service --idle-timeout 30m restart
@@ -49,10 +49,10 @@ SLUHACH_LANGUAGE, default ru) sets the default recognition language.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory to preload")
-	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", defaultIdleTimeout, "unload the model after this idle period")
-	root.PersistentFlags().StringVarP(&input, "input", "i", cmd.deps.Input, "default microphone input device index or name (empty uses the default device)")
-	root.PersistentFlags().StringVarP(&language, "language", "l", cmd.deps.Language, "default speech language code (default ru; \"auto\" autodetects)")
+	root.PersistentFlags().StringVarP(&model, "model", "m", cmd.deps.Model, "model name from the catalog or path to a .gguf file/directory to preload")
+	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", cmd.deps.IdleTimeout, "unload the model after this idle period")
+	root.PersistentFlags().StringVarP(&input, "input", "i", cmd.deps.Input, "default microphone input device index, name or source alias (empty uses the default device)")
+	root.PersistentFlags().StringVarP(&language, "language", "l", cmd.deps.Language, "default speech language code (\"auto\" autodetects)")
 
 	options := func() service.Options {
 		return service.Options{
@@ -60,7 +60,7 @@ SLUHACH_LANGUAGE, default ru) sets the default recognition language.`,
 			Model:       model,
 			IdleTimeout: idleTimeout,
 			Backend:     cmd.backend(),
-			Input:       input,
+			Input:       cmd.resolveInput(input),
 			Language:    normalizeLanguage(language),
 		}
 	}

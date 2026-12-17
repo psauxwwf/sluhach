@@ -14,6 +14,8 @@ downloadable models and a background service that keeps a model warm in memory.
 
 - Record from the default microphone or an explicitly selected input device and
   convert speech to text
+- YAML configuration in `~/.config/sluhach/sluhach.yaml` for microphone
+  sources, language, backend, `pactl` integration and service settings
 - Automatic Bluetooth profile switching when recording from a Bluetooth headset
   in A2DP mode: switch to a headset profile with a microphone before recording
   and restore the previous profile afterwards
@@ -131,46 +133,124 @@ gsettings set "${CUSTOM_SCHEMA}:${CUSTOM_PATH}" binding "$BINDING"
 
 Adjust `COMMAND` if `sluhach` is installed elsewhere, and change `BINDING` if
 `Super+Alt+R` conflicts with another shortcut. If you need a specific
-microphone, pass `--input` in `COMMAND` or configure the service with
-`sluhach service --input <device> start`, because desktop shortcuts may not
-inherit your shell environment (including `SLUHACH_INPUT`). To add another
-shortcut, use a unique `CUSTOM_PATH` (for example
+microphone, use `--input` in `COMMAND`, configure the service with
+`sluhach service --input <device> start`, or set `input`/`sources` in
+`~/.config/sluhach/sluhach.yaml`, because desktop shortcuts may not inherit your
+shell environment. To add another shortcut, use a unique `CUSTOM_PATH` (for
+example
 `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach_cpu/`).
 The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
 
 ## Configuration
 
-`sluhach` reads its runtime settings from the environment:
+`sluhach` reads its runtime settings from a YAML configuration file:
 
-- `XDG_SESSION_TYPE` – required desktop session type.
-- `SLUHACH_MODEL_DIR` – optional models directory. Default:
-  `~/.local/share/sluhach` (created on start).
-- `SLUHACH_BACKEND` – optional transcribe.cpp compute backend: `auto` (default),
-  `cpu`, `vulkan`, `cuda` or `metal`. `auto` probes available GPU devices and
-  falls back to CPU when none initializes. Unknown values fail at startup. The
+- `~/.config/sluhach/sluhach.yaml` by default (or
+  `$XDG_CONFIG_HOME/sluhach/sluhach.yaml` when `XDG_CONFIG_HOME` is set);
+- `$SLUHACH_CONFIG` overrides the path when set.
+
+If the file does not exist, `sluhach` creates it with the defaults shown below:
+
+```yaml
+model_dir: ~/.local/share/sluhach
+model: parakeet-tdt-0.6b-v3
+backend: auto
+language: ru
+wait: 5
+
+# Default microphone: PortAudio index/name or a key from sources.
+# Empty selects the system default input device.
+input: ""
+
+# Named microphone sources usable in input or with --input NAME.
+sources: {}
+#  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
+#  headset: "Nothing Ear (3)"
+
+# PulseAudio/PipeWire integration for Bluetooth headset profile switching.
+pactl:
+  enabled: true
+  command: pactl
+  source_prefix: bluez_input.
+  card_prefix: bluez_card.
+  default_sources:
+    - default
+    - pipewire
+    - sysdefault
+  headset_profiles:
+    - headset-head-unit
+    - headset-head-unit-cvsd
+
+service:
+  # Empty uses the system temporary directory.
+  runtime_dir: ""
+  idle_timeout: 30m
+```
+
+Fields:
+
+- `model_dir` – models directory. Default: `~/.local/share/sluhach` (created
+  on start). `~` is expanded.
+- `model` – default model name from the catalog or a path to a `.gguf`
+  file/directory. Default: `parakeet-tdt-0.6b-v3`.
+- `backend` – transcribe.cpp compute backend: `auto` (default), `cpu`,
+  `vulkan`, `cuda` or `metal`. `auto` probes available GPU devices and falls
+  back to CPU when none initializes. Unknown values fail at startup. The
   backend is fixed for the process once the engine is initialized.
-- `SLUHACH_INPUT` – optional microphone input device index or name. Empty (the
-  default) selects the system default input device. Use
+- `language` – speech recognition language hint (`ru` by default). Use `auto`
+  to let the model detect the spoken language. If the selected model does not
+  support the hinted language, the hint is ignored and the model falls back to
+  its default/autodetection.
+- `wait` – default seconds of silence before recording stops. Default: `5`.
+- `input` – default microphone input device index, name or a key from
+  `sources`. Empty selects the system default input device. Use
   `sluhach recognize --list-inputs` to see available devices.
-- `SLUHACH_LANGUAGE` – optional speech recognition language hint. Default:
-  `ru` (Russian). Use `auto` to let the model detect the spoken language. If
-  the selected model does not support the hinted language, the hint is ignored
-  and the model falls back to its default/autodetection.
+- `sources` – map of short source names to PortAudio device indices or names.
+  Any source name can be used as `input` or with `--input NAME`.
+- `pactl.enabled` – enable or disable all `pactl` calls (`true` by default).
+  When disabled, Bluetooth profile switching is skipped.
+- `pactl.command` – `pactl` executable name or path. Default: `pactl`.
+- `pactl.source_prefix` and `pactl.card_prefix` – source/card name prefixes
+  used to detect Bluetooth sources and cards. Defaults: `bluez_input.` and
+  `bluez_card.`.
+- `pactl.default_sources` – input values that mean "use the system default
+  source" in addition to an empty input. Defaults: `default`, `pipewire`,
+  `sysdefault`.
+- `pactl.headset_profiles` – preferred profiles with a microphone in order of
+  preference. Defaults: `headset-head-unit`, `headset-head-unit-cvsd`.
+- `service.runtime_dir` – directory for the service socket/log and the
+  recording control socket. Empty uses the system temporary directory (for
+  example `/tmp`). `~` is expanded.
+- `service.idle_timeout` – unload the service model after this idle period.
+  Default: `30m`.
+
+Environment variables can override YAML values (they take precedence over the
+file; CLI flags take precedence over both):
+
+- `SLUHACH_CONFIG` – custom path to the YAML config file.
+- `SLUHACH_MODEL_DIR` – models directory.
+- `SLUHACH_MODEL` – default model name or path.
+- `SLUHACH_BACKEND` – compute backend.
+- `SLUHACH_INPUT` – default microphone input device or source alias.
+- `SLUHACH_LANGUAGE` – speech recognition language hint.
+- `SLUHACH_WAIT` – default silence wait in seconds.
+- `SLUHACH_IDLE_TIMEOUT` – service idle timeout.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
 - `HF_HUB_CACHE`, `HF_HOME` – Hugging Face cache locations. Models already
   present in the cache (`~/.cache/huggingface/hub` by default) are picked up
   without network access.
 
-The root `--cpu-only` flag overrides `SLUHACH_BACKEND` and forces the CPU
+The root `--cpu-only` flag overrides the configured backend and forces the CPU
 backend for in-process recognition and for `service start`/`restart`.
 
 Local models live in `~/.local/share/sluhach` by default. The background
-service stores its private socket and log in `/tmp/sluhach-<uid>/`. In-process
-recording uses a private control socket in `/tmp/sluhach-<uid>-record/` so a
-second `recognize` invocation can stop it. No secrets are stored in the
-repository; `.env.example` contains local example values and `.env` is ignored
-if you source one locally.
+service stores its private socket and log in
+`<service.runtime_dir>/sluhach-<uid>/`. In-process recording uses a private
+control socket in `<service.runtime_dir>/sluhach-<uid>-record/` so a second
+`recognize` invocation can stop it. No secrets are stored in the repository;
+`.env.example` contains local example values for optional environment overrides
+and `.env` is ignored if you source one locally.
 
 ## Basic Usage
 
@@ -196,11 +276,14 @@ recognizes speech in batch mode using a selected GGUF model.
 
 By default it:
 
-- Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
-- Records from the system default input device (or `SLUHACH_INPUT` when set)
-- Recognizes Russian speech (`--language ru`; use `--language auto` to
-  autodetect, or set `SLUHACH_LANGUAGE` to change the default)
-- Stops recording after several seconds of silence (configurable)
+- Uses the model configured in `~/.config/sluhach/sluhach.yaml` (default:
+  `parakeet-tdt-0.6b-v3`)
+- Records from the configured `input` device or source alias, or from the
+  system default input device when empty
+- Recognizes speech in the configured language (default: `ru`; use
+  `--language auto` to autodetect)
+- Stops recording after several seconds of silence (configurable with `wait` or
+  `--wait`)
 - Stops recording early when `sluhach recognize` is run again while recording,
   or on `Ctrl+C`, and recognizes the audio captured so far
 - Prints the recognized text to the terminal
@@ -257,19 +340,28 @@ List available microphone input devices:
 sluhach recognize --list-inputs
 ```
 
-Record from the built-in laptop microphone while keeping a Bluetooth headset in
-stereo A2DP mode:
+Configure named sources once in `~/.config/sluhach/sluhach.yaml`:
 
-```bash
-sluhach recognize --input "Starship/Matisse HD Audio Controller Analog Stereo"
+```yaml
+input: laptop
+sources:
+  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
+  headset: "Nothing Ear (3)"
 ```
 
-Record from a Bluetooth headset; if it is currently in A2DP mode, `sluhach`
-switches the card to a headset profile with a microphone before recording and
-restores A2DP afterwards:
+Then record from the built-in laptop microphone while keeping a Bluetooth
+headset in stereo A2DP mode:
 
 ```bash
-sluhach recognize --input "Nothing Ear (3)"
+sluhach recognize
+```
+
+Record from the configured Bluetooth headset source; if it is currently in A2DP
+mode, `sluhach` switches the card to a headset profile with a microphone before
+recording and restores A2DP afterwards:
+
+```bash
+sluhach recognize --input headset
 ```
 
 Force the CPU backend:
@@ -294,20 +386,20 @@ before the command exits.
 - `-m, --model string` – model name from the catalog (for example
   `parakeet-tdt-0.6b-v3`, `whisper-small`, `gigaam-v3-e2e-rnnt`) or a path to a
   `.gguf` file or directory
-  - Default: `parakeet-tdt-0.6b-v3`
+  - Default: configured `model` (`parakeet-tdt-0.6b-v3`)
 - `-w, --wait int` – seconds of silence before recording stops
-  - Default: `5`
-- `-i, --input string` – microphone input device index or name (case-insensitive
-  exact name, or a unique substring match). Default: `SLUHACH_INPUT` or the
-  system default input device when empty
+  - Default: configured `wait` (`5`)
+- `-i, --input string` – microphone input device index, name, or a source alias
+  from `sources` (case-insensitive exact name, or a unique substring match).
+  Default: configured `input`, or the system default input device when empty
 - `-l, --language string` – speech language hint (short code such as `ru` or
-  `en`; `auto` autodetects). Default: `SLUHACH_LANGUAGE` or `ru`. An
+  `en`; `auto` autodetects). Default: configured `language` (`ru`). An
   unsupported hint falls back to the model's default/autodetection
 - `--list-inputs` – list available input devices with PortAudio indices, host
   APIs and names, then exit
 - `--no-paste` – do not copy recognized text to the clipboard
-- `--cpu-only` – force the CPU backend (global flag, overrides
-  `SLUHACH_BACKEND`)
+- `--cpu-only` – force the CPU backend (global flag, overrides the configured
+  `backend`)
 
 ### Input selection and Bluetooth profiles
 
@@ -318,19 +410,21 @@ the exact indices and names for your system. Use `--input <index>` or
 `--input <name>`; an unknown or ambiguous name fails with the list of available
 inputs.
 
-When the selected input is a Bluetooth source (for example `Nothing Ear (3)`
-or `bluez_input.*`), or when using the default input and the PulseAudio/PipeWire
-default source is Bluetooth, `sluhach` checks the card profile through `pactl`.
-If the card is in a playback-only profile such as `a2dp-sink`, it switches to a
-headset profile with a microphone (`headset-head-unit` when available, with
-`headset-head-unit-cvsd` as fallback) before recording and restores the
-original profile afterwards, even if recognition fails. Selecting a
+When `pactl.enabled` is true and the selected input is a Bluetooth source (for
+example `Nothing Ear (3)` or `bluez_input.*`), or when using the default input
+and the PulseAudio/PipeWire default source is Bluetooth, `sluhach` checks the
+card profile through the configured `pactl.command` (`pactl` by default). If the
+card is in a playback-only profile such as `a2dp-sink`, it switches to the first
+available profile listed in `pactl.headset_profiles` (`headset-head-unit` when
+available, with `headset-head-unit-cvsd` as fallback) before recording and
+restores the original profile afterwards, even if recognition fails. Selecting a
 non-Bluetooth input (for example the built-in laptop mic) leaves the Bluetooth
 card in A2DP stereo mode. Classic Bluetooth headsets cannot provide stereo A2DP
 playback and their built-in microphone at the same time; during HFP recording
 the headset audio becomes mono 16 kHz mSBC/CVSD. Profile switching requires
-`pactl` and a PipeWire/PulseAudio server; if they are unavailable, `sluhach`
-still attempts to record from the selected device without switching profiles.
+`pactl` (or the configured command) and a PipeWire/PulseAudio server; if they
+are unavailable, or when `pactl.enabled` is `false`, `sluhach` still attempts
+to record from the selected device without switching profiles.
 
 During recording, `sluhach` prints a message indicating that it is listening
 and waiting for silence to stop. Running `sluhach recognize` again while
@@ -346,8 +440,8 @@ If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
 the service uses the model it was configured with; `-m` switches the service to
 the requested model. Likewise, an explicit `--input` overrides the service's
-configured input for that invocation; without it the `SLUHACH_INPUT` value or
-the service's configured input is used. An explicit `--language` overrides the
+configured input for that invocation; without it the configured input or the
+service's configured input is used. An explicit `--language` overrides the
 service's configured language; without it the service's configured language is
 used (`ru` by default). When the service is not running, recognition runs
 in-process as usual. If the service is already running, it keeps its configured
@@ -388,21 +482,22 @@ Flags (persistent for all `service` subcommands):
 
 - `-m, --model string` – model name from the catalog or path to a `.gguf`
   file/directory to preload into memory
-  - Default: `parakeet-tdt-0.6b-v3`
+  - Default: configured `model` (`parakeet-tdt-0.6b-v3`)
 - `--idle-timeout duration` – unload the model after this idle period
-  - Default: `30m`
-- `-i, --input string` – default microphone input device index or name used by
-  the daemon's recognition requests (empty uses the system default device or
-  `SLUHACH_INPUT`)
+  - Default: configured `service.idle_timeout` (`30m`)
+- `-i, --input string` – default microphone input device index, name or source
+  alias used by the daemon's recognition requests (empty uses the configured
+  input or the system default device)
 - `-l, --language string` – default speech language hint for the daemon's
   recognition requests
-  - Default: `SLUHACH_LANGUAGE` or `ru`; use `auto` to autodetect
+  - Default: configured `language` (`ru`); use `auto` to autodetect
 - `--cpu-only` – force the CPU backend for the daemon (global flag, overrides
-  `SLUHACH_BACKEND`)
+  the configured `backend`)
 
-The daemon listens on a private Unix socket in `/tmp/sluhach-<uid>/` and logs
-to `/tmp/sluhach-<uid>/service.log`. If the model cannot be preloaded, `start`
-fails and the runtime directory is cleaned up.
+The daemon listens on a private Unix socket in
+`<service.runtime_dir>/sluhach-<uid>/` and logs to
+`<service.runtime_dir>/sluhach-<uid>/service.log`. If the model cannot be
+preloaded, `start` fails and the runtime directory is cleaned up.
 
 ---
 
@@ -536,10 +631,12 @@ custom files (`<model-dir>/<file>.gguf`) are listed.
   connection is only required when downloading new models (depending on your
   configuration).
 - The transcribe.cpp backend is fixed for the lifetime of a process. Changing
-  `SLUHACH_BACKEND` affects new `recognize` processes and `service start`/`restart`;
-  use `service restart` to apply a different backend to a running service.
-- Bluetooth profile switching uses `pactl` from PATH. It is applied around each
-  `recognize` call (also when the warm service performs the recognition) and
-  restores the previous card profile when recognition ends or fails.
+  `backend` in the config (or `SLUHACH_BACKEND`) affects new `recognize`
+  processes and `service start`/`restart`; use `service restart` to apply a
+  different backend to a running service.
+- Bluetooth profile switching uses `pactl.command` (default: `pactl` from PATH)
+  unless `pactl.enabled` is false. It is applied around each `recognize` call
+  (also when the warm service performs the recognition) and restores the
+  previous card profile when recognition ends or fails.
 - Clipboard support depends on the underlying OS support and may behave
   slightly differently across platforms.

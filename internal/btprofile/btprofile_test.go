@@ -58,7 +58,17 @@ func (f *fakeRunner) run(_ context.Context, args ...string) (string, error) {
 }
 
 func (f *fakeRunner) manager() *Manager {
-	return &Manager{run: f.run}
+	return &Manager{
+		opts: Options{
+			Enabled:         true,
+			Command:         "pactl",
+			SourcePrefix:    "bluez_input.",
+			CardPrefix:      "bluez_card.",
+			DefaultSources:  []string{"default", "pipewire", "sysdefault"},
+			HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
+		},
+		run: f.run,
+	}
 }
 
 func TestPrepareSwitchesA2DPToHeadsetAndRestores(t *testing.T) {
@@ -223,5 +233,73 @@ func TestPrepareReportsMissingHeadsetProfile(t *testing.T) {
 	}
 	if _, err := runner.manager().Prepare(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "no available profile") {
 		t.Fatalf("err = %v, want no available profile", err)
+	}
+}
+
+func TestPrepareDisabledSkipsPactl(t *testing.T) {
+	runner := &fakeRunner{}
+	m := &Manager{
+		opts: Options{
+			Enabled:      false,
+			Command:      "pactl",
+			SourcePrefix: "bluez_input.",
+			CardPrefix:   "bluez_card.",
+		},
+		run: runner.run,
+	}
+	cleanup, err := m.Prepare(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("calls = %q, want none", runner.calls)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("cleanup calls = %q, want none", runner.calls)
+	}
+}
+
+func TestPrepareUsesConfiguredPrefixesAndProfiles(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.reply = func(args []string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "get-default-source":
+			return "bt_src.AA:BB:CC:DD:EE:FF\n", nil
+		case "list cards":
+			return `Card #1
+	Name: bt_card.AA_BB_CC_DD_EE_FF
+	Profiles:
+		low: Low (sinks: 1, sources: 1, priority: 1, available: yes)
+		hfp: Preferred HFP (sinks: 1, sources: 1, priority: 2, available: yes)
+		hsp: Backup HSP (sinks: 1, sources: 1, priority: 99, available: yes)
+	Active Profile: a2dp
+`, nil
+		default:
+			return "", nil
+		}
+	}
+	m := &Manager{
+		opts: Options{
+			Enabled:         true,
+			Command:         "custom-pactl",
+			SourcePrefix:    "bt_src.",
+			CardPrefix:      "bt_card.",
+			DefaultSources:  []string{"default", "bt-default"},
+			HeadsetProfiles: []string{"hfp", "hsp"},
+		},
+		run: runner.run,
+	}
+	cleanup, err := m.Prepare(context.Background(), "bt-default")
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if len(runner.calls) < 3 || runner.calls[2] != "set-card-profile bt_card.AA_BB_CC_DD_EE_FF hfp" {
+		t.Fatalf("calls = %q", runner.calls)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
 	}
 }

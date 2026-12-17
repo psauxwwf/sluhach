@@ -23,8 +23,6 @@ var (
 	commit  = "none"
 )
 
-const serviceRoot = "/tmp"
-
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -53,7 +51,7 @@ func main() {
 }
 
 func rootCmd(cfg *config.Config, output io.Writer) *cobra.Command {
-	return sluhach.NewCommand(cfg, serviceRoot, output)
+	return sluhach.NewCommand(cfg, output)
 }
 
 func isDaemon(args []string) bool {

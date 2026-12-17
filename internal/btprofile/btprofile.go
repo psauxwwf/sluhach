@@ -17,15 +17,41 @@ const restoreTimeout = 5 * time.Second
 
 var profileMeta = regexp.MustCompile(`\(sinks: (\d+), sources: (\d+), priority: (-?\d+), available: (yes|no)\)$`)
 
-// Manager prepares Bluetooth audio cards for microphone capture through
-// PulseAudio/PipeWire's pactl command.
-type Manager struct {
-	run func(ctx context.Context, args ...string) (string, error)
+// Options configures PulseAudio/PipeWire integration.
+type Options struct {
+	// Enabled controls whether any pactl calls are made.
+	Enabled bool
+	// Command is the pactl executable name or path.
+	Command string
+	// SourcePrefix identifies Bluetooth input sources (for example
+	// "bluez_input.").
+	SourcePrefix string
+	// CardPrefix identifies Bluetooth cards (for example "bluez_card.").
+	CardPrefix string
+	// DefaultSources lists input values that mean "use the system default
+	// source" in addition to an empty input.
+	DefaultSources []string
+	// HeadsetProfiles lists preferred profiles with a microphone in order of
+	// preference.
+	HeadsetProfiles []string
 }
 
-// New returns a profile manager that uses pactl from PATH.
-func New() *Manager {
-	return &Manager{run: runPactl}
+// Manager prepares Bluetooth audio cards for microphone capture through a
+// configurable PulseAudio/PipeWire command.
+type Manager struct {
+	opts Options
+	run  func(ctx context.Context, args ...string) (string, error)
+}
+
+// New returns a profile manager configured with opts.
+func New(opts Options) *Manager {
+	command := opts.Command
+	return &Manager{
+		opts: opts,
+		run: func(ctx context.Context, args ...string) (string, error) {
+			return runCommand(ctx, command, args...)
+		},
+	}
 }
 
 // Prepare ensures the Bluetooth card backing input is in a profile with an
@@ -37,13 +63,16 @@ func New() *Manager {
 // The returned cleanup restores the previous card profile. When no profile
 // switch is needed, cleanup is a no-op.
 func (m *Manager) Prepare(ctx context.Context, input string) (func() error, error) {
+	if !m.opts.Enabled {
+		return noop, nil
+	}
 	source, err := m.sourceFor(ctx, input)
 	if err != nil || source == "" {
 		// pactl or a PulseAudio/PipeWire server may not be available; audio
 		// capture still has a chance to work through another backend.
 		return noop, nil
 	}
-	cardName := cardNameForSource(source)
+	cardName := m.cardNameForSource(source)
 	if cardName == "" {
 		return noop, nil
 	}
@@ -58,7 +87,7 @@ func (m *Manager) Prepare(ctx context.Context, input string) (func() error, erro
 	if activeProfileHasSource(card) {
 		return noop, nil
 	}
-	target, ok := chooseHeadsetProfile(card)
+	target, ok := chooseHeadsetProfile(card, m.opts.HeadsetProfiles)
 	if !ok {
 		return nil, fmt.Errorf("Bluetooth card %s has no available profile with a microphone", card.Name)
 	}
@@ -81,16 +110,17 @@ func (m *Manager) Prepare(ctx context.Context, input string) (func() error, erro
 
 func noop() error { return nil }
 
-func runPactl(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "pactl", args...)
+func runCommand(ctx context.Context, command string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, command, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		label := strings.TrimSpace(command + " " + strings.Join(args, " "))
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", fmt.Errorf("pactl %s: %w: %s", strings.Join(args, " "), err, msg)
+			return "", fmt.Errorf("%s: %w: %s", label, err, msg)
 		}
-		return "", fmt.Errorf("pactl %s: %w", strings.Join(args, " "), err)
+		return "", fmt.Errorf("%s: %w", label, err)
 	}
 	return stdout.String(), nil
 }
@@ -102,8 +132,7 @@ type source struct {
 
 func (m *Manager) sourceFor(ctx context.Context, input string) (string, error) {
 	input = strings.TrimSpace(input)
-	if input == "" || strings.EqualFold(input, "default") ||
-		strings.EqualFold(input, "pipewire") || strings.EqualFold(input, "sysdefault") {
+	if m.isDefaultSource(input) {
 		out, err := m.run(ctx, "get-default-source")
 		if err != nil {
 			return "", err
@@ -137,7 +166,7 @@ func (m *Manager) sourceFor(ctx context.Context, input string) (string, error) {
 		return "", nil
 	}
 	for _, src := range matches {
-		if strings.HasPrefix(src.Name, "bluez_input.") {
+		if strings.HasPrefix(src.Name, m.opts.SourcePrefix) {
 			return src.Name, nil
 		}
 	}
@@ -172,12 +201,24 @@ func parseSources(text string) []source {
 	return sources
 }
 
-func cardNameForSource(name string) string {
-	if !strings.HasPrefix(name, "bluez_input.") {
+func (m *Manager) isDefaultSource(input string) bool {
+	if input == "" {
+		return true
+	}
+	for _, alias := range m.opts.DefaultSources {
+		if strings.EqualFold(input, strings.TrimSpace(alias)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) cardNameForSource(name string) string {
+	if m.opts.SourcePrefix == "" || !strings.HasPrefix(name, m.opts.SourcePrefix) {
 		return ""
 	}
-	suffix := strings.TrimPrefix(name, "bluez_input.")
-	return "bluez_card." + strings.ReplaceAll(suffix, ":", "_")
+	suffix := strings.TrimPrefix(name, m.opts.SourcePrefix)
+	return m.opts.CardPrefix + strings.ReplaceAll(suffix, ":", "_")
 }
 
 type profile struct {
@@ -282,11 +323,10 @@ func activeProfileHasSource(c card) bool {
 			return p.Sources > 0
 		}
 	}
-	lower := strings.ToLower(c.ActiveProfile)
-	return strings.Contains(lower, "headset") || strings.Contains(lower, "handsfree")
+	return false
 }
 
-func chooseHeadsetProfile(c card) (profile, bool) {
+func chooseHeadsetProfile(c card, preferred []string) (profile, bool) {
 	var candidates []profile
 	for _, p := range c.Profiles {
 		if p.Available && p.Sources > 0 {
@@ -295,6 +335,13 @@ func chooseHeadsetProfile(c card) (profile, bool) {
 	}
 	if len(candidates) == 0 {
 		return profile{}, false
+	}
+	for _, want := range preferred {
+		for _, p := range candidates {
+			if strings.EqualFold(p.Name, want) {
+				return p, true
+			}
+		}
 	}
 	best := candidates[0]
 	for _, p := range candidates[1:] {
@@ -306,23 +353,8 @@ func chooseHeadsetProfile(c card) (profile, bool) {
 }
 
 func betterProfile(a, b profile) bool {
-	ah := isHeadsetProfile(a.Name)
-	bh := isHeadsetProfile(b.Name)
-	if ah != bh {
-		return ah
-	}
-	ac := strings.Contains(strings.ToLower(a.Name), "cvsd")
-	bc := strings.Contains(strings.ToLower(b.Name), "cvsd")
-	if ac != bc {
-		return !ac
-	}
 	if a.Priority != b.Priority {
 		return a.Priority > b.Priority
 	}
 	return a.Name < b.Name
-}
-
-func isHeadsetProfile(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.Contains(lower, "headset") || strings.Contains(lower, "handsfree")
 }
