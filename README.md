@@ -152,6 +152,10 @@ The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
 - `SLUHACH_INPUT` – optional microphone input device index or name. Empty (the
   default) selects the system default input device. Use
   `sluhach recognize --list-inputs` to see available devices.
+- `SLUHACH_LANGUAGE` – optional speech recognition language hint. Default:
+  `ru` (Russian). Use `auto` to let the model detect the spoken language. If
+  the selected model does not support the hinted language, the hint is ignored
+  and the model falls back to its default/autodetection.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
 - `HF_HUB_CACHE`, `HF_HOME` – Hugging Face cache locations. Models already
@@ -194,6 +198,8 @@ By default it:
 
 - Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
 - Records from the system default input device (or `SLUHACH_INPUT` when set)
+- Recognizes Russian speech (`--language ru`; use `--language auto` to
+  autodetect, or set `SLUHACH_LANGUAGE` to change the default)
 - Stops recording after several seconds of silence (configurable)
 - Stops recording early when `sluhach recognize` is run again while recording,
   or on `Ctrl+C`, and recognizes the audio captured so far
@@ -218,6 +224,13 @@ Use the Russian GigaAM model from the catalog:
 
 ```bash
 sluhach recognize -m gigaam-v3-e2e-rnnt
+```
+
+Recognize English speech or autodetect the language:
+
+```bash
+sluhach recognize --language en
+sluhach recognize --language auto
 ```
 
 Use a smaller multilingual Whisper model:
@@ -287,6 +300,9 @@ before the command exits.
 - `-i, --input string` – microphone input device index or name (case-insensitive
   exact name, or a unique substring match). Default: `SLUHACH_INPUT` or the
   system default input device when empty
+- `-l, --language string` – speech language hint (short code such as `ru` or
+  `en`; `auto` autodetects). Default: `SLUHACH_LANGUAGE` or `ru`. An
+  unsupported hint falls back to the model's default/autodetection
 - `--list-inputs` – list available input devices with PortAudio indices, host
   APIs and names, then exit
 - `--no-paste` – do not copy recognized text to the clipboard
@@ -331,9 +347,11 @@ performed by the service using its warm model. Without an explicit `-m` flag
 the service uses the model it was configured with; `-m` switches the service to
 the requested model. Likewise, an explicit `--input` overrides the service's
 configured input for that invocation; without it the `SLUHACH_INPUT` value or
-the service's configured input is used. When the service is not running,
-recognition runs in-process as usual. If the service is already running, it
-keeps its configured compute backend.
+the service's configured input is used. An explicit `--language` overrides the
+service's configured language; without it the service's configured language is
+used (`ru` by default). When the service is not running, recognition runs
+in-process as usual. If the service is already running, it keeps its configured
+compute backend.
 
 ---
 
@@ -350,6 +368,7 @@ sluhach service start
 sluhach service --model gigaam-v3-e2e-rnnt start
 sluhach service --idle-timeout 30m restart
 sluhach service --input "Starship/Matisse HD Audio Controller Analog Stereo" start
+sluhach service --language auto start
 sluhach service --cpu-only start
 sluhach service stop
 ```
@@ -362,8 +381,8 @@ Commands:
 - `sluhach service stop` – stop the daemon and remove its private runtime
   directory.
 - `sluhach service restart` – restart the daemon. Options from the previous run
-  are preserved unless `--model`, `--idle-timeout`, `--input` or `--cpu-only` is
-  passed explicitly.
+  are preserved unless `--model`, `--idle-timeout`, `--input`, `--language` or
+  `--cpu-only` is passed explicitly.
 
 Flags (persistent for all `service` subcommands):
 
@@ -375,6 +394,9 @@ Flags (persistent for all `service` subcommands):
 - `-i, --input string` – default microphone input device index or name used by
   the daemon's recognition requests (empty uses the system default device or
   `SLUHACH_INPUT`)
+- `-l, --language string` – default speech language hint for the daemon's
+  recognition requests
+  - Default: `SLUHACH_LANGUAGE` or `ru`; use `auto` to autodetect
 - `--cpu-only` – force the CPU backend for the daemon (global flag, overrides
   `SLUHACH_BACKEND`)
 

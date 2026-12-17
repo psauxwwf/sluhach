@@ -14,10 +14,14 @@ import (
 )
 
 const (
+	// DefaultLanguage is the default speech recognition language hint.
+	DefaultLanguage = "ru"
+
 	defaultModelDir = "~/.local/share/sluhach"
 	modelDirEnv     = "SLUHACH_MODEL_DIR"
 	backendEnv      = "SLUHACH_BACKEND"
 	inputEnv        = "SLUHACH_INPUT"
+	languageEnv     = "SLUHACH_LANGUAGE"
 )
 
 // Config holds validated runtime settings.
@@ -31,6 +35,9 @@ type Config struct {
 	// Input is the microphone input device index or name. Empty selects the
 	// system default input device.
 	Input string
+	// Language is the speech recognition language hint. Defaults to "ru";
+	// "auto" lets the model detect the language.
+	Language string
 }
 
 // New loads the configuration from the environment, validates it and ensures
@@ -71,11 +78,17 @@ func fromEnv(lookup func(string) string, home func() (string, error)) (Config, e
 		}
 		backend = parsed
 	}
+	language := strings.TrimSpace(lookup(languageEnv))
+	if language == "" {
+		language = DefaultLanguage
+	}
+	language = strings.ToLower(language)
 	return Config{
 		SessionType: sessionType,
 		ModelDir:    abs,
 		Backend:     backend,
 		Input:       strings.TrimSpace(lookup(inputEnv)),
+		Language:    language,
 	}, nil
 }
 

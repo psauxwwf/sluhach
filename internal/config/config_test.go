@@ -40,6 +40,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -53,6 +54,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "x11",
 				ModelDir:    "/var/lib/sluhach/models",
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -66,6 +68,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/models",
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -79,6 +82,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test",
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -92,6 +96,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    filepath.Join(cwd, "models"),
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -105,6 +110,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendVulkan,
+				Language:    "ru",
 			},
 		},
 		{
@@ -118,6 +124,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendCPU,
+				Language:    "ru",
 			},
 		},
 		{
@@ -131,6 +138,7 @@ func TestFromEnv(t *testing.T) {
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendAuto,
+				Language:    "ru",
 			},
 		},
 		{
@@ -145,6 +153,35 @@ func TestFromEnv(t *testing.T) {
 				ModelDir:    "/home/test/.local/share/sluhach",
 				Backend:     transcribe.BackendAuto,
 				Input:       "Starship/Matisse Analog",
+				Language:    "ru",
+			},
+		},
+		{
+			name: "explicit language",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				languageEnv:        "  EN-us  ",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendAuto,
+				Language:    "en-us",
+			},
+		},
+		{
+			name: "auto language",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				languageEnv:        "auto",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendAuto,
+				Language:    "auto",
 			},
 		},
 		{

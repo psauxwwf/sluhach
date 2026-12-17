@@ -46,6 +46,7 @@ type Options struct {
 	IdleTimeout time.Duration      `json:"idle_timeout"`
 	Backend     transcribe.Backend `json:"backend,omitempty"`
 	Input       string             `json:"input,omitempty"`
+	Language    string             `json:"language,omitempty"`
 }
 
 // Validate reports whether the options are usable by the daemon.
@@ -69,10 +70,11 @@ func (o Options) Validate() error {
 
 // Request is a command sent to the daemon over its Unix socket.
 type Request struct {
-	Action string  `json:"action"`
-	Model  string  `json:"model,omitempty"`
-	Wait   int     `json:"wait,omitempty"`
-	Input  *string `json:"input,omitempty"`
+	Action   string  `json:"action"`
+	Model    string  `json:"model,omitempty"`
+	Wait     int     `json:"wait,omitempty"`
+	Input    *string `json:"input,omitempty"`
+	Language *string `json:"language,omitempty"`
 }
 
 // Reply is a daemon response to a Request or the readiness notification.
@@ -94,9 +96,10 @@ type Engine interface {
 	Loaded() string
 	// Unload frees the model currently in memory.
 	Unload()
-	// Recognize records audio and recognizes speech using model and input
-	// device (empty selects the system default).
-	Recognize(ctx context.Context, model string, wait int, input string) (string, error)
+	// Recognize records audio and recognizes speech using model, input device
+	// (empty selects the system default) and language hint ("auto" or empty
+	// selects automatic language handling).
+	Recognize(ctx context.Context, model string, wait int, input string, language string) (string, error)
 }
 
 // OptionChanges describes which options the user explicitly set on restart.
@@ -105,6 +108,7 @@ type OptionChanges struct {
 	IdleTimeout bool
 	Backend     bool
 	Input       bool
+	Language    bool
 }
 
 // Service manages the background daemon lifecycle and talks to it over a Unix
@@ -131,13 +135,15 @@ func (s *Service) Info(ctx context.Context) (Reply, error) {
 }
 
 // Recognize asks the daemon to record audio from input and recognize speech.
-// An empty input selects the system default input device.
-func (s *Service) Recognize(ctx context.Context, model string, wait int, input string) (string, error) {
+// An empty input selects the system default input device; an empty or "auto"
+// language selects automatic language handling.
+func (s *Service) Recognize(ctx context.Context, model string, wait int, input string, language string) (string, error) {
 	reply, err := s.request(ctx, s.socketPath(), Request{
-		Action: "recognize",
-		Model:  model,
-		Wait:   wait,
-		Input:  &input,
+		Action:   "recognize",
+		Model:    model,
+		Wait:     wait,
+		Input:    &input,
+		Language: &language,
 	}, recognizeTimeout)
 	if err != nil {
 		return "", err
@@ -242,6 +248,9 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		if merged.Input == "" {
 			merged.Input = opts.Input
 		}
+		if merged.Language == "" {
+			merged.Language = opts.Language
+		}
 		if changed.Model {
 			merged.Model = opts.Model
 		}
@@ -253,6 +262,9 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		}
 		if changed.Input {
 			merged.Input = opts.Input
+		}
+		if changed.Language {
+			merged.Language = opts.Language
 		}
 		if err := merged.Validate(); err != nil {
 			return Reply{}, fmt.Errorf("previous service options: %w", err)

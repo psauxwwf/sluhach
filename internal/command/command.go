@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"sluhach/internal/config"
 	"sluhach/internal/recordctl"
 	"sluhach/internal/service"
 	"sluhach/pkg/clipboard"
@@ -38,8 +39,9 @@ type Recognizer interface {
 	// Start loads model using backend and recognizes speech from input,
 	// stopping after wait seconds of silence or when ctx is canceled. An empty
 	// backend uses the default configured on the recognizer; an empty input
-	// selects the default input device.
-	Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string) (string, error)
+	// selects the default input device. Language is a speech language hint;
+	// empty or "auto" selects automatic language handling.
+	Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string) (string, error)
 }
 
 // ModelManager manages local and remote speech recognition models.
@@ -60,9 +62,10 @@ type Service interface {
 	// Info returns the current daemon status.
 	Info(ctx context.Context) (service.Reply, error)
 	// Recognize asks the daemon to recognize speech using model (or its
-	// configured default when model is empty) and input device (empty selects
-	// the system default).
-	Recognize(ctx context.Context, model string, wait int, input string) (string, error)
+	// configured default when model is empty), input device (empty selects
+	// the system default) and language hint (empty or "auto" selects
+	// automatic language handling).
+	Recognize(ctx context.Context, model string, wait int, input string, language string) (string, error)
 	// StopRecording asks the daemon to stop the active recording early and
 	// reports whether a recognition was active.
 	StopRecording(ctx context.Context) (bool, error)
@@ -93,6 +96,9 @@ type Deps struct {
 	// Input is the default microphone input device index or name. Empty
 	// selects the system default input device.
 	Input string
+	// Language is the default speech recognition language hint. Empty
+	// defaults to config.DefaultLanguage; "auto" autodetects the language.
+	Language string
 	// PrepareInput optionally prepares the selected input before recording
 	// (for example, switching a Bluetooth card to a profile with a
 	// microphone) and returns a cleanup that restores the previous state.
@@ -110,13 +116,15 @@ type command struct {
 }
 
 type recognizeConfig struct {
-	Model        string
-	Wait         int
-	NoPaste      bool
-	ModelChanged bool
-	Backend      transcribe.Backend
-	Input        string
-	InputChanged bool
+	Model           string
+	Wait            int
+	NoPaste         bool
+	ModelChanged    bool
+	Backend         transcribe.Backend
+	Input           string
+	InputChanged    bool
+	Language        string
+	LanguageChanged bool
 }
 
 // New builds the root sluhach command tree.
@@ -126,6 +134,11 @@ func New(deps Deps) *cobra.Command {
 	}
 	if deps.Backend == "" {
 		deps.Backend = transcribe.BackendAuto
+	}
+	if deps.Language == "" {
+		deps.Language = config.DefaultLanguage
+	} else {
+		deps.Language = normalizeLanguage(deps.Language)
 	}
 	if deps.ListInputs == nil {
 		deps.ListInputs = stt.Inputs
@@ -156,11 +169,12 @@ It can:
   - copy recognized text to the clipboard
 
 Models are GGUF files from the handy-computer catalog on Hugging Face. Select
-the microphone with --input or SLUHACH_INPUT, and the transcribe.cpp compute
-backend with SLUHACH_BACKEND (auto, cpu, vulkan, cuda, metal; default: auto) or
-force CPU with --cpu-only. When recording from a Bluetooth headset in A2DP
-mode, sluhach automatically switches it to a headset profile with a microphone
-and restores the previous profile afterwards.
+the microphone with --input or SLUHACH_INPUT, the recognition language with
+--language or SLUHACH_LANGUAGE (default: ru; "auto" autodetects), and the
+transcribe.cpp compute backend with SLUHACH_BACKEND (auto, cpu, vulkan, cuda,
+metal; default: auto) or force CPU with --cpu-only. When recording from a
+Bluetooth headset in A2DP mode, sluhach automatically switches it to a headset
+profile with a microphone and restores the previous profile afterwards.
 
 Main commands:
   sluhach recognize
@@ -196,6 +210,7 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 		noPaste    bool
 		input      string
 		listInputs bool
+		language   string
 	)
 	recognize := &cobra.Command{
 		Use:     "recognize",
@@ -207,6 +222,8 @@ in batch mode using the selected GGUF model.
 By default:
   - uses the "` + defaultModel + `" model
   - records from the default input device (or SLUHACH_INPUT when set)
+  - recognizes Russian speech (--language ru; use "auto" to autodetect, or
+    SLUHACH_LANGUAGE to change the default)
   - stops recording after several seconds of silence (see the --wait flag)
   - prints the recognized text to the terminal and copies it to the clipboard
 
@@ -256,13 +273,15 @@ Examples:
 				return cmd.runListInputs(c.OutOrStdout())
 			}
 			return cmd.runRecognize(c.Context(), recognizeConfig{
-				Model:        model,
-				Wait:         wait,
-				NoPaste:      noPaste,
-				ModelChanged: c.Flags().Changed("model"),
-				Backend:      cmd.backend(),
-				Input:        input,
-				InputChanged: c.Flags().Changed("input"),
+				Model:           model,
+				Wait:            wait,
+				NoPaste:         noPaste,
+				ModelChanged:    c.Flags().Changed("model"),
+				Backend:         cmd.backend(),
+				Input:           input,
+				InputChanged:    c.Flags().Changed("input"),
+				Language:        language,
+				LanguageChanged: c.Flags().Changed("language"),
 			}, c.OutOrStdout())
 		},
 	}
@@ -270,6 +289,7 @@ Examples:
 	recognize.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
 	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
 	recognize.Flags().StringVarP(&input, "input", "i", cmd.deps.Input, "microphone input device index or name (empty uses the default device)")
+	recognize.Flags().StringVarP(&language, "language", "l", cmd.deps.Language, "speech language code (default ru; \"auto\" autodetects)")
 	recognize.Flags().BoolVar(&listInputs, "list-inputs", false, "list available input devices and exit")
 	return recognize
 }
@@ -298,6 +318,10 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	input := cfg.Input
 	if useService && !cfg.InputChanged && input == "" {
 		input = serviceOptions.Input
+	}
+	language := normalizeLanguage(cfg.Language)
+	if useService && !cfg.LanguageChanged {
+		language = normalizeLanguage(serviceOptions.Language)
 	}
 
 	// Recording and transcription outlive cancellation of the command context
@@ -369,7 +393,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		recognizeDone := make(chan struct{})
 		waitStop := cmd.watchServiceStop(ctx, recognizeDone)
 		out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
-			return cmd.deps.Service.Recognize(runCtx, requested, cfg.Wait, input)
+			return cmd.deps.Service.Recognize(runCtx, requested, cfg.Wait, input, language)
 		})
 		close(recognizeDone)
 		waitStop()
@@ -396,7 +420,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 			cancelRun(stt.ErrStopRequested)
 		})
 		out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
-			return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, cfg.Backend, input)
+			return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, cfg.Backend, input, language)
 		})
 		stopWatch()
 		if err != nil {
@@ -497,6 +521,15 @@ func (cmd *command) writeRecordingStopped(output io.Writer) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
+}
+
+// normalizeLanguage trims and normalizes a language hint. Empty selects "auto".
+func normalizeLanguage(language string) string {
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language == "" {
+		return "auto"
+	}
+	return language
 }
 
 func (cmd *command) modelsCmd() *cobra.Command {

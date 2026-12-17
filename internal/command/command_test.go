@@ -28,14 +28,16 @@ type fakeRecognizer struct {
 	wait     int
 	backend  transcribe.Backend
 	input    string
+	language string
 }
 
-func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string) (string, error) {
+func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string) (string, error) {
 	f.called = true
 	f.model = model
 	f.wait = wait
 	f.backend = backend
 	f.input = input
+	f.language = language
 	if f.calledCh != nil {
 		select {
 		case f.calledCh <- struct{}{}:
@@ -87,43 +89,45 @@ func (f *fakeManager) List(context.Context) ([]models.Model, error) {
 }
 
 type fakeService struct {
-	infoReply        service.Reply
-	infoErr          error
-	recognizeText    string
-	recognizeErr     error
-	recognizeBlock   bool
-	recognizeStarted chan struct{}
-	stopCh           chan struct{}
-	stopRecordingFn  func() (bool, error)
-	recognizeModel   string
-	recognizeWait    int
-	recognizeInput   string
-	stopRecording    bool
-	stopRecordingErr error
-	reply            service.Reply
-	alreadyRunning   bool
-	startErr         error
-	stopErr          error
-	restartReply     service.Reply
-	restartErr       error
-	startOpts        service.Options
-	restartOpts      service.Options
-	restartChanged   service.OptionChanges
-	recognizeCalled  bool
-	startCalled      bool
-	stopCalled       bool
-	restartCalled    bool
+	infoReply         service.Reply
+	infoErr           error
+	recognizeText     string
+	recognizeErr      error
+	recognizeBlock    bool
+	recognizeStarted  chan struct{}
+	stopCh            chan struct{}
+	stopRecordingFn   func() (bool, error)
+	recognizeModel    string
+	recognizeWait     int
+	recognizeInput    string
+	recognizeLanguage string
+	stopRecording     bool
+	stopRecordingErr  error
+	reply             service.Reply
+	alreadyRunning    bool
+	startErr          error
+	stopErr           error
+	restartReply      service.Reply
+	restartErr        error
+	startOpts         service.Options
+	restartOpts       service.Options
+	restartChanged    service.OptionChanges
+	recognizeCalled   bool
+	startCalled       bool
+	stopCalled        bool
+	restartCalled     bool
 }
 
 func (f *fakeService) Info(context.Context) (service.Reply, error) {
 	return f.infoReply, f.infoErr
 }
 
-func (f *fakeService) Recognize(_ context.Context, model string, wait int, input string) (string, error) {
+func (f *fakeService) Recognize(_ context.Context, model string, wait int, input string, language string) (string, error) {
 	f.recognizeCalled = true
 	f.recognizeModel = model
 	f.recognizeWait = wait
 	f.recognizeInput = input
+	f.recognizeLanguage = language
 	if f.recognizeBlock {
 		if f.recognizeStarted != nil {
 			close(f.recognizeStarted)
@@ -242,7 +246,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "recognize",
 			args: []string{"recognize", "--help"},
-			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "Ctrl+C", models.DefaultModel},
+			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "--language", "Russian", "Ctrl+C", models.DefaultModel},
 		},
 		{
 			name: "models",
@@ -262,7 +266,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "service",
 			args: []string{"service", "--help"},
-			want: []string{"--model", "--idle-timeout", "--input", "start", "stop", "restart"},
+			want: []string{"--model", "--idle-timeout", "--input", "--language", "start", "stop", "restart"},
 		},
 		{
 			name: "service start",
@@ -384,6 +388,67 @@ func TestRecognizeDefaultModel(t *testing.T) {
 	if !td.rec.called || td.rec.model != models.DefaultModel {
 		t.Fatalf("recognizer model = %q, want %q", td.rec.model, models.DefaultModel)
 	}
+	if td.rec.language != "ru" {
+		t.Fatalf("recognizer language = %q, want ru", td.rec.language)
+	}
+}
+
+func TestRecognizeLanguageSelection(t *testing.T) {
+	t.Run("local configured language", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Language = "en"
+		if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.language != "en" {
+			t.Fatalf("recognizer language = %q, want en", td.rec.language)
+		}
+	})
+
+	t.Run("flag overrides configured language", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Language = "ru"
+		if _, err := execute(t, td.deps, "recognize", "--language", "en", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.language != "en" {
+			t.Fatalf("recognizer language = %q, want en", td.rec.language)
+		}
+	})
+
+	t.Run("empty language selects auto", func(t *testing.T) {
+		td := newTestDeps(t)
+		if _, err := execute(t, td.deps, "recognize", "--language", "", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.language != "auto" {
+			t.Fatalf("recognizer language = %q, want auto", td.rec.language)
+		}
+	})
+
+	t.Run("service configured language default", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.infoReply = service.Reply{Options: service.Options{Language: "en"}}
+		if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeLanguage != "en" {
+			t.Fatalf("service language = %q, want en", td.svc.recognizeLanguage)
+		}
+	})
+
+	t.Run("flag overrides service language", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.infoReply = service.Reply{Options: service.Options{Language: "ru"}}
+		if _, err := execute(t, td.deps, "recognize", "--language", "en", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeLanguage != "en" {
+			t.Fatalf("service language = %q, want en", td.svc.recognizeLanguage)
+		}
+	})
 }
 
 func TestRecognizeInputSelection(t *testing.T) {
@@ -958,7 +1023,8 @@ func TestServiceCommands(t *testing.T) {
 		if td.svc.startOpts.ModelDir != td.deps.ModelDir ||
 			td.svc.startOpts.Model != "model-a" ||
 			td.svc.startOpts.IdleTimeout != 2*time.Minute ||
-			td.svc.startOpts.Backend != transcribe.BackendAuto {
+			td.svc.startOpts.Backend != transcribe.BackendAuto ||
+			td.svc.startOpts.Language != "ru" {
 			t.Fatalf("start opts = %+v", td.svc.startOpts)
 		}
 		if !strings.Contains(out, "Service started (pid 123, model model-a)") {
@@ -1034,6 +1100,44 @@ func TestServiceCommands(t *testing.T) {
 		}
 		if !td.svc.restartChanged.Input || td.svc.restartOpts.Input != "new-mic" {
 			t.Fatalf("restart input changed=%v opts=%q", td.svc.restartChanged.Input, td.svc.restartOpts.Input)
+		}
+	})
+
+	t.Run("language selection", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "--language", "en-US", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Language != "en-us" {
+			t.Fatalf("start language = %q, want en-us", td.svc.startOpts.Language)
+		}
+
+		td = newTestDeps(t)
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Language != "ru" {
+			t.Fatalf("default start language = %q, want ru", td.svc.startOpts.Language)
+		}
+
+		td = newTestDeps(t)
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.restartChanged.Language {
+			t.Fatalf("changed language without flag: %+v", td.svc.restartChanged)
+		}
+
+		td = newTestDeps(t)
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "--language", "auto", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.restartChanged.Language || td.svc.restartOpts.Language != "auto" {
+			t.Fatalf("restart language changed=%v opts=%q", td.svc.restartChanged.Language, td.svc.restartOpts.Language)
 		}
 	})
 

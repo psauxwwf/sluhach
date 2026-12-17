@@ -81,15 +81,20 @@ func (e *Engine) Loaded() string {
 
 // Recognize records audio from input and recognizes speech using model,
 // loading it first if it is not in memory. An empty input selects the system
-// default input device.
-func (e *Engine) Recognize(ctx context.Context, model string, wait int, input string) (string, error) {
+// default input device; an empty or "auto" language selects automatic language
+// handling.
+func (e *Engine) Recognize(ctx context.Context, model string, wait int, input string, language string) (string, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		e.mu.RLock()
 		if e.model != nil && e.name == model {
-			text, err := e.recognizer.RecognizeWithInput(ctx, e.model, wait, input)
+			text, err := e.recognizer.RecognizeWithOptions(ctx, e.model, stt.RecognizeOptions{
+				Wait:     wait,
+				Input:    input,
+				Language: language,
+			})
 			e.mu.RUnlock()
 			if err != nil {
 				return "", fmt.Errorf("recognize: %w", err)

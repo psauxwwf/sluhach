@@ -100,18 +100,20 @@ func (f *fakeCapture) state() (started, stopped bool, stopCalls int) {
 }
 
 type fakeSession struct {
-	mu    sync.Mutex
-	texts []string
-	err   error
-	calls [][]float32
-	next  int
-	freed bool
+	mu        sync.Mutex
+	texts     []string
+	err       error
+	calls     [][]float32
+	languages []string
+	next      int
+	freed     bool
 }
 
-func (f *fakeSession) Transcribe(samples []float32) (string, error) {
+func (f *fakeSession) TranscribeWithLanguage(samples []float32, language string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]float32(nil), samples...))
+	f.languages = append(f.languages, language)
 	if f.err != nil {
 		return "", f.err
 	}
@@ -140,6 +142,12 @@ func (f *fakeSession) callSizes() []int {
 		sizes[i] = len(call)
 	}
 	return sizes
+}
+
+func (f *fakeSession) callLanguages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.languages...)
 }
 
 func newTestRecognizer(
@@ -183,6 +191,68 @@ func TestRecognizeWithInputSelectsDevice(t *testing.T) {
 	}
 	if capture.input != "Starship/Matisse" {
 		t.Fatalf("capture input = %q, want Starship/Matisse", capture.input)
+	}
+}
+
+func TestRecognizeLanguageSelection(t *testing.T) {
+	tests := []struct {
+		name     string
+		caps     transcribe.Capabilities
+		language string
+		want     string
+	}{
+		{
+			name:     "supported language passes hint",
+			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
+			language: "ru",
+			want:     "ru",
+		},
+		{
+			name:     "region hint uses supported base language",
+			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
+			language: "ru-RU",
+			want:     "ru-ru",
+		},
+		{
+			name:     "unsupported language falls back to auto",
+			caps:     transcribe.Capabilities{Languages: []string{"en"}},
+			language: "ru",
+			want:     "",
+		},
+		{
+			name:     "auto clears hint",
+			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
+			language: "auto",
+			want:     "",
+		},
+		{
+			name:     "empty clears hint",
+			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
+			language: "  ",
+			want:     "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capture := &fakeCapture{chunks: []audioChunk{{
+				samples: constantSamples(0.5, 800),
+				at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+			}}}
+			session := &fakeSession{texts: []string{"hello"}}
+			s, _ := newTestRecognizer(capture, tt.caps, session)
+			s.maxDuration = 50 * time.Millisecond
+
+			if _, err := s.RecognizeWithOptions(context.Background(), &transcribe.Model{}, RecognizeOptions{
+				Wait:     5,
+				Language: tt.language,
+			}); err != nil {
+				t.Fatalf("RecognizeWithOptions error = %v", err)
+			}
+			got := session.callLanguages()
+			if len(got) != 1 || got[0] != tt.want {
+				t.Fatalf("transcription languages = %v, want [%q]", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -248,7 +318,7 @@ func TestFinishEmptyRecordingReturnsEmptyWithoutTranscribing(t *testing.T) {
 	session := &fakeSession{texts: []string{"hallucination"}}
 	s, created := newTestRecognizer(&fakeCapture{}, transcribe.Capabilities{}, session)
 
-	text, err := s.finish(context.Background(), &transcribe.Model{}, recording{speech: true}, transcribe.Capabilities{})
+	text, err := s.finish(context.Background(), &transcribe.Model{}, recording{speech: true}, transcribe.Capabilities{}, "")
 	if err != nil {
 		t.Fatalf("finish error = %v", err)
 	}

@@ -27,8 +27,22 @@ var ErrStopRequested = errors.New("stop recording requested")
 // transcriptionSession is the subset of *transcribe.Session used for
 // recognition; tests replace it with a fake.
 type transcriptionSession interface {
-	Transcribe(samples []float32) (string, error)
+	TranscribeWithLanguage(samples []float32, language string) (string, error)
 	Free()
+}
+
+// RecognizeOptions configures one recognition run.
+type RecognizeOptions struct {
+	// Wait is the number of seconds of silence after speech before recording
+	// stops.
+	Wait int
+	// Input is the PortAudio input device index or name. Empty selects the
+	// default input device.
+	Input string
+	// Language is the source language hint such as "ru". Empty or "auto"
+	// lets the model detect or use its default language. A hint that the
+	// model does not support falls back to automatic handling.
+	Language string
 }
 
 // Recognizer recognizes speech using transcribe.cpp models from a local
@@ -131,18 +145,25 @@ func (s *Recognizer) loadModel(name string, backend transcribe.Backend) (*transc
 // (or the buffer is empty), Recognize returns an empty string without invoking
 // the transcription engine.
 func (s *Recognizer) Recognize(ctx context.Context, model *transcribe.Model, wait int) (string, error) {
-	return s.RecognizeWithInput(ctx, model, wait, "")
+	return s.RecognizeWithOptions(ctx, model, RecognizeOptions{Wait: wait})
 }
 
 // RecognizeWithInput is like Recognize but captures audio from input, which is
 // a PortAudio input device index or name. An empty input selects the default
 // input device.
 func (s *Recognizer) RecognizeWithInput(ctx context.Context, model *transcribe.Model, wait int, input string) (string, error) {
+	return s.RecognizeWithOptions(ctx, model, RecognizeOptions{Wait: wait, Input: input})
+}
+
+// RecognizeWithOptions records audio and recognizes speech using the given
+// options. An empty input selects the default input device and an empty or
+// "auto" language lets the model detect or use its default language.
+func (s *Recognizer) RecognizeWithOptions(ctx context.Context, model *transcribe.Model, opts RecognizeOptions) (string, error) {
 	if model == nil {
 		return "", errors.New("model is nil")
 	}
-	if wait < 0 {
-		return "", fmt.Errorf("wait must not be negative: %d", wait)
+	if opts.Wait < 0 {
+		return "", fmt.Errorf("wait must not be negative: %d", opts.Wait)
 	}
 	if err := ctx.Err(); err != nil {
 		if stopRequested(ctx) {
@@ -154,11 +175,11 @@ func (s *Recognizer) RecognizeWithInput(ctx context.Context, model *transcribe.M
 	if err != nil {
 		return "", fmt.Errorf("get model capabilities: %w", err)
 	}
-	rec, err := s.record(ctx, wait, input)
+	rec, err := s.record(ctx, opts.Wait, opts.Input)
 	if err != nil {
 		return "", err
 	}
-	return s.finish(ctx, model, rec, caps)
+	return s.finish(ctx, model, rec, caps, opts.Language)
 }
 
 func (s *Recognizer) finish(
@@ -166,6 +187,7 @@ func (s *Recognizer) finish(
 	model *transcribe.Model,
 	rec recording,
 	caps transcribe.Capabilities,
+	language string,
 ) (string, error) {
 	// Whisper hallucinates on silence, so skip the engine when nothing was
 	// recorded or no speech was detected. When recording is stopped
@@ -177,7 +199,7 @@ func (s *Recognizer) finish(
 	if !rec.speech && !stopRequested(ctx) {
 		return "", nil
 	}
-	return s.transcribe(ctx, model, rec.samples, caps)
+	return s.transcribe(ctx, model, rec.samples, caps, language)
 }
 
 func (s *Recognizer) record(ctx context.Context, wait int, input string) (recording, error) {
@@ -282,6 +304,7 @@ func (s *Recognizer) transcribe(
 	model *transcribe.Model,
 	samples []float32,
 	caps transcribe.Capabilities,
+	language string,
 ) (string, error) {
 	if err := ctx.Err(); err != nil && !stopRequested(ctx) {
 		return "", err
@@ -293,12 +316,13 @@ func (s *Recognizer) transcribe(
 	}
 	defer session.Free()
 
+	language = supportedLanguage(caps, language)
 	texts := make([]string, 0, len(parts))
 	for i, part := range parts {
 		if err := ctx.Err(); err != nil && !stopRequested(ctx) {
 			return "", err
 		}
-		text, err := session.Transcribe(part)
+		text, err := session.TranscribeWithLanguage(part, language)
 		if err != nil {
 			return "", fmt.Errorf("transcribe audio chunk %d/%d: %w", i+1, len(parts), err)
 		}
@@ -307,6 +331,29 @@ func (s *Recognizer) transcribe(
 		}
 	}
 	return strings.Join(texts, " "), nil
+}
+
+// supportedLanguage normalizes language and clears the hint when the model
+// advertises languages it does not support. Empty and "auto" mean automatic
+// handling.
+func supportedLanguage(caps transcribe.Capabilities, language string) string {
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language == "" || language == "auto" {
+		return ""
+	}
+	if len(caps.Languages) == 0 {
+		return language
+	}
+	base := language
+	if i := strings.IndexByte(base, '-'); i > 0 {
+		base = base[:i]
+	}
+	for _, supported := range caps.Languages {
+		if strings.EqualFold(supported, language) || strings.EqualFold(supported, base) {
+			return language
+		}
+	}
+	return ""
 }
 
 // stopRequested reports whether ctx was canceled with ErrStopRequested.
@@ -347,13 +394,18 @@ func splitAudio(samples []float32, maxAudioMillis int64) [][]float32 {
 
 // Start loads the model name using backend and recognizes speech from input
 // using it. An empty backend uses the backend configured on the Recognizer; an
-// empty input selects the default input device.
-func (s *Recognizer) Start(ctx context.Context, name string, wait int, backend transcribe.Backend, input string) (string, error) {
+// empty input selects the default input device; an empty or "auto" language
+// selects automatic language handling.
+func (s *Recognizer) Start(ctx context.Context, name string, wait int, backend transcribe.Backend, input string, language string) (string, error) {
 	model, err := s.loadModel(name, backend)
 	if err != nil {
 		return "", err
 	}
 	defer model.Free()
 
-	return s.RecognizeWithInput(ctx, model, wait, input)
+	return s.RecognizeWithOptions(ctx, model, RecognizeOptions{
+		Wait:     wait,
+		Input:    input,
+		Language: language,
+	})
 }

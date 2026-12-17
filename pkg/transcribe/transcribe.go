@@ -488,16 +488,29 @@ func NewSession(model *Model) (*Session, error) {
 }
 
 // Transcribe runs one batch transcription over mono float32 PCM at 16 kHz in
-// [-1, 1]. An empty slice or a slice containing NaN/Inf is rejected in Go
-// before calling into C. The returned text is copied into Go memory before
-// return and is safe to use after subsequent calls. On error an empty string
-// is returned.
+// [-1, 1] with automatic language handling. An empty slice or a slice
+// containing NaN/Inf is rejected in Go before calling into C. The returned
+// text is copied into Go memory before return and is safe to use after
+// subsequent calls. On error an empty string is returned.
 func (s *Session) Transcribe(samples []float32) (string, error) {
+	return s.TranscribeWithLanguage(samples, "")
+}
+
+// TranscribeWithLanguage is like Transcribe but hints the source language as a
+// short code such as "ru". An empty language or "auto" lets the model detect or
+// use its default language. The language hint must be supported by the model.
+func (s *Session) TranscribeWithLanguage(samples []float32, language string) (string, error) {
 	if s == nil {
 		return "", errors.New("transcribe: nil session")
 	}
 	if err := validateSamples(samples); err != nil {
 		return "", err
+	}
+
+	var cLanguage *C.char
+	if language != "" && !strings.EqualFold(language, "auto") {
+		cLanguage = C.CString(language)
+		defer C.free(unsafe.Pointer(cLanguage))
 	}
 
 	s.mu.Lock()
@@ -514,6 +527,7 @@ func (s *Session) Transcribe(samples []float32) (string, error) {
 
 	var params C.struct_transcribe_run_params
 	C.transcribe_run_params_init(&params)
+	params.language = cLanguage
 	status := C.transcribe_run(
 		s.ptr,
 		(*C.float)(unsafe.Pointer(&samples[0])),

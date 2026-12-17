@@ -176,8 +176,12 @@ func (d *daemon) handle(ctx context.Context, conn net.Conn) {
 		if req.Input != nil {
 			input = *req.Input
 		}
+		language := d.opts.Language
+		if req.Language != nil {
+			language = *req.Language
+		}
 		d.beginUse()
-		text, err := d.recognize(ctx, model, req.Wait, input)
+		text, err := d.recognize(ctx, model, req.Wait, input, language)
 		d.endUse()
 		if err != nil {
 			response.Error = err.Error()
@@ -196,7 +200,7 @@ func (d *daemon) writeReply(conn net.Conn, reply Reply) {
 	_ = json.NewEncoder(conn).Encode(reply)
 }
 
-func (d *daemon) recognize(ctx context.Context, model string, wait int, input string) (string, error) {
+func (d *daemon) recognize(ctx context.Context, model string, wait int, input string, language string) (string, error) {
 	d.recognizeMu.Lock()
 	defer d.recognizeMu.Unlock()
 	recCtx, cancel := context.WithCancelCause(ctx)
@@ -209,7 +213,7 @@ func (d *daemon) recognize(ctx context.Context, model string, wait int, input st
 		d.activeCancel = nil
 		d.mu.Unlock()
 	}()
-	return d.engine.Recognize(recCtx, model, wait, input)
+	return d.engine.Recognize(recCtx, model, wait, input, language)
 }
 
 func (d *daemon) stopRecording() bool {

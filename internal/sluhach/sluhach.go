@@ -28,6 +28,7 @@ func NewCommand(cfg *config.Config, serviceRoot string, output io.Writer) *cobra
 		ControlRoot:  serviceRoot,
 		Backend:      cfg.Backend,
 		Input:        cfg.Input,
+		Language:     cfg.Language,
 		PrepareInput: profiles.Prepare,
 	})
 	if output != nil {

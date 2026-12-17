@@ -17,6 +17,7 @@ type serviceConfig struct {
 	IdleTimeoutChanged bool
 	BackendChanged     bool
 	InputChanged       bool
+	LanguageChanged    bool
 }
 
 func (cmd *command) serviceCmd() *cobra.Command {
@@ -24,6 +25,7 @@ func (cmd *command) serviceCmd() *cobra.Command {
 		model       string
 		idleTimeout time.Duration
 		input       string
+		language    string
 	)
 
 	root := &cobra.Command{
@@ -35,11 +37,13 @@ The service preloads the selected GGUF model using the configured transcribe.cpp
 backend (SLUHACH_BACKEND or --cpu-only) and unloads it after the configured idle
 timeout. Recognitions run through the service while it is running and fall back
 to in-process recognition otherwise. The --input flag (or SLUHACH_INPUT) sets the
-default microphone input device for recognition requests.`,
+default microphone input device for recognition requests, and --language (or
+SLUHACH_LANGUAGE, default ru) sets the default recognition language.`,
 		Example: `  sluhach service start
   sluhach service --model gigaam-v3-e2e-rnnt start
   sluhach service --idle-timeout 30m restart
   sluhach service --input "Nothing Ear (3)" start
+  sluhach service --language auto start
   sluhach service --cpu-only start
   sluhach service stop`,
 		Args: cobra.NoArgs,
@@ -48,6 +52,7 @@ default microphone input device for recognition requests.`,
 	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory to preload")
 	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", defaultIdleTimeout, "unload the model after this idle period")
 	root.PersistentFlags().StringVarP(&input, "input", "i", cmd.deps.Input, "default microphone input device index or name (empty uses the default device)")
+	root.PersistentFlags().StringVarP(&language, "language", "l", cmd.deps.Language, "default speech language code (default ru; \"auto\" autodetects)")
 
 	options := func() service.Options {
 		return service.Options{
@@ -56,6 +61,7 @@ default microphone input device for recognition requests.`,
 			IdleTimeout: idleTimeout,
 			Backend:     cmd.backend(),
 			Input:       input,
+			Language:    normalizeLanguage(language),
 		}
 	}
 
@@ -87,6 +93,7 @@ default microphone input device for recognition requests.`,
 					IdleTimeoutChanged: c.Flags().Changed("idle-timeout"),
 					BackendChanged:     c.Flags().Changed("cpu-only"),
 					InputChanged:       c.Flags().Changed("input"),
+					LanguageChanged:    c.Flags().Changed("language"),
 				}, c.OutOrStdout())
 			},
 		},
@@ -126,6 +133,7 @@ func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, ou
 		IdleTimeout: cfg.IdleTimeoutChanged,
 		Backend:     cfg.BackendChanged,
 		Input:       cfg.InputChanged,
+		Language:    cfg.LanguageChanged,
 	})
 	if err != nil {
 		return fmt.Errorf("restart service: %w", err)
