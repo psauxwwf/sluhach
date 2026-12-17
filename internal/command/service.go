@@ -15,6 +15,7 @@ type serviceConfig struct {
 	Options            service.Options
 	ModelChanged       bool
 	IdleTimeoutChanged bool
+	BackendChanged     bool
 }
 
 func (cmd *command) serviceCmd() *cobra.Command {
@@ -28,17 +29,19 @@ func (cmd *command) serviceCmd() *cobra.Command {
 		Short: "Manage the background service",
 		Long: `Manage the background service that keeps a model warm in memory.
 
-The service preloads the selected model on start and unloads it after the
-configured idle timeout. Recognitions run through the service while it is
-running and fall back to in-process recognition otherwise.`,
+The service preloads the selected GGUF model using the configured transcribe.cpp
+backend (SLUHACH_BACKEND or --cpu-only) and unloads it after the configured idle
+timeout. Recognitions run through the service while it is running and fall back
+to in-process recognition otherwise.`,
 		Example: `  sluhach service start
-  sluhach service --model vosk-model-ru-0.42 start
+  sluhach service --model gigaam-v3-e2e-rnnt start
   sluhach service --idle-timeout 30m restart
+  sluhach service --cpu-only start
   sluhach service stop`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model to preload into memory")
+	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory to preload")
 	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", defaultIdleTimeout, "unload the model after this idle period")
 
 	options := func() service.Options {
@@ -46,6 +49,7 @@ running and fall back to in-process recognition otherwise.`,
 			ModelDir:    cmd.deps.ModelDir,
 			Model:       model,
 			IdleTimeout: idleTimeout,
+			Backend:     cmd.backend(),
 		}
 	}
 
@@ -75,6 +79,7 @@ running and fall back to in-process recognition otherwise.`,
 					Options:            options(),
 					ModelChanged:       c.Flags().Changed("model"),
 					IdleTimeoutChanged: c.Flags().Changed("idle-timeout"),
+					BackendChanged:     c.Flags().Changed("cpu-only"),
 				}, c.OutOrStdout())
 			},
 		},
@@ -112,6 +117,7 @@ func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, ou
 	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options, service.Changed{
 		Model:       cfg.ModelChanged,
 		IdleTimeout: cfg.IdleTimeoutChanged,
+		Backend:     cfg.BackendChanged,
 	})
 	if err != nil {
 		return fmt.Errorf("restart service: %w", err)

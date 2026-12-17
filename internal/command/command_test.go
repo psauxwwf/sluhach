@@ -11,21 +11,24 @@ import (
 
 	"sluhach/internal/service"
 	"sluhach/pkg/models"
+	"sluhach/pkg/transcribe"
 )
 
 type fakeRecognizer struct {
-	text   string
-	err    error
-	block  bool
-	called bool
-	model  string
-	wait   int
+	text    string
+	err     error
+	block   bool
+	called  bool
+	model   string
+	wait    int
+	backend transcribe.Backend
 }
 
-func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int) (string, error) {
+func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend) (string, error) {
 	f.called = true
 	f.model = model
 	f.wait = wait
+	f.backend = backend
 	if f.block {
 		<-ctx.Done()
 		return "", ctx.Err()
@@ -181,17 +184,17 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"sluhach", "reco", "model", "service"},
+			want: []string{"sluhach", "reco", "model", "service", "--cpu-only", "transcribe.cpp"},
 		},
 		{
 			name: "reco",
 			args: []string{"reco", "--help"},
-			want: []string{"--model", "--wait", "--no-paste"},
+			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", models.DefaultModel},
 		},
 		{
 			name: "model",
 			args: []string{"model", "--help"},
-			want: []string{"list", "load", "remove", "avail"},
+			want: []string{"list", "load", "remove", "avail", "GGUF"},
 		},
 		{
 			name: "model list",
@@ -201,7 +204,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "model load",
 			args: []string{"model", "load", "--help"},
-			want: []string{"load", "[name]"},
+			want: []string{"load", "[name]", "SHA-256"},
 		},
 		{
 			name: "service",
@@ -224,6 +227,31 @@ func TestHelp(t *testing.T) {
 				if !strings.Contains(out, want) {
 					t.Fatalf("help output missing %q:\n%s", want, out)
 				}
+			}
+		})
+	}
+}
+
+func TestHelpHasNoVosk(t *testing.T) {
+	commands := [][]string{
+		{"--help"},
+		{"reco", "--help"},
+		{"model", "--help"},
+		{"model", "list", "--help"},
+		{"model", "load", "--help"},
+		{"model", "remove", "--help"},
+		{"model", "avail", "--help"},
+		{"service", "--help"},
+		{"service", "start", "--help"},
+	}
+	for _, args := range commands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			out, err := execute(t, newTestDeps(t).deps, args...)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if strings.Contains(strings.ToLower(out), "vosk") {
+				t.Fatalf("help output mentions Vosk:\n%s", out)
 			}
 		})
 	}
@@ -279,6 +307,9 @@ func TestRecoLocalFallback(t *testing.T) {
 	if !td.rec.called || td.rec.model != "custom-model" || td.rec.wait != 3 {
 		t.Fatalf("recognizer call: called=%v model=%q wait=%d", td.rec.called, td.rec.model, td.rec.wait)
 	}
+	if td.rec.backend != transcribe.BackendCPU {
+		t.Fatalf("recognizer backend = %q, want cpu", td.rec.backend)
+	}
 	if td.svc.recognizeCalled {
 		t.Fatal("service.Recognize called while service is not running")
 	}
@@ -292,6 +323,41 @@ func TestRecoLocalFallback(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestRecoDefaultModel(t *testing.T) {
+	td := newTestDeps(t)
+	if _, err := execute(t, td.deps, "reco", "--no-paste"); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !td.rec.called || td.rec.model != models.DefaultModel {
+		t.Fatalf("recognizer model = %q, want %q", td.rec.model, models.DefaultModel)
+	}
+}
+
+func TestRecoBackendSelection(t *testing.T) {
+	tests := []struct {
+		name string
+		deps transcribe.Backend
+		args []string
+		want transcribe.Backend
+	}{
+		{name: "configured backend", deps: transcribe.BackendVulkan, args: []string{"reco", "--no-paste"}, want: transcribe.BackendVulkan},
+		{name: "cpu-only override", deps: transcribe.BackendVulkan, args: []string{"reco", "--cpu-only", "--no-paste"}, want: transcribe.BackendCPU},
+		{name: "global cpu-only override", deps: transcribe.BackendVulkan, args: []string{"--cpu-only", "reco", "--no-paste"}, want: transcribe.BackendCPU},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := newTestDeps(t)
+			td.deps.Backend = tt.deps
+			if _, err := execute(t, td.deps, tt.args...); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if !td.rec.called || td.rec.backend != tt.want {
+				t.Fatalf("recognizer backend = %q (called=%v), want %q", td.rec.backend, td.rec.called, tt.want)
+			}
+		})
 	}
 }
 
@@ -531,7 +597,8 @@ func TestServiceCommands(t *testing.T) {
 		}
 		if td.svc.startOpts.ModelDir != td.deps.ModelDir ||
 			td.svc.startOpts.Model != "model-a" ||
-			td.svc.startOpts.IdleTimeout != 2*time.Minute {
+			td.svc.startOpts.IdleTimeout != 2*time.Minute ||
+			td.svc.startOpts.Backend != transcribe.BackendCPU {
 			t.Fatalf("start opts = %+v", td.svc.startOpts)
 		}
 		if !strings.Contains(out, "Service started (pid 123, model model-a)") {
@@ -573,11 +640,61 @@ func TestServiceCommands(t *testing.T) {
 		if !td.svc.restartCalled {
 			t.Fatal("Restart not called")
 		}
-		if !td.svc.restartChanged.Model || td.svc.restartChanged.IdleTimeout {
+		if !td.svc.restartChanged.Model || td.svc.restartChanged.IdleTimeout || td.svc.restartChanged.Backend {
 			t.Fatalf("changed = %+v", td.svc.restartChanged)
 		}
 		if !strings.Contains(out, "Service restarted (pid 123, model model-a)") {
 			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("backend selection", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Backend = transcribe.BackendVulkan
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Backend != transcribe.BackendVulkan {
+			t.Fatalf("start backend = %q, want vulkan", td.svc.startOpts.Backend)
+		}
+
+		td = newTestDeps(t)
+		td.deps.Backend = transcribe.BackendVulkan
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "--cpu-only", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Backend != transcribe.BackendCPU {
+			t.Fatalf("start cpu-only backend = %q, want cpu", td.svc.startOpts.Backend)
+		}
+	})
+
+	t.Run("restart backend", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Backend = transcribe.BackendVulkan
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.restartChanged.Backend {
+			t.Fatalf("changed backend without flag: %+v", td.svc.restartChanged)
+		}
+		if td.svc.restartOpts.Backend != transcribe.BackendVulkan {
+			t.Fatalf("restart backend = %q, want vulkan", td.svc.restartOpts.Backend)
+		}
+
+		td = newTestDeps(t)
+		td.deps.Backend = transcribe.BackendVulkan
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "--cpu-only", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.restartChanged.Backend {
+			t.Fatalf("changed backend missing: %+v", td.svc.restartChanged)
+		}
+		if td.svc.restartOpts.Backend != transcribe.BackendCPU {
+			t.Fatalf("restart cpu-only backend = %q, want cpu", td.svc.restartOpts.Backend)
 		}
 	})
 

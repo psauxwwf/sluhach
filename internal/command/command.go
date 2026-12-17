@@ -14,13 +14,14 @@ import (
 	"sluhach/pkg/clip"
 	"sluhach/pkg/models"
 	"sluhach/pkg/notify"
+	"sluhach/pkg/transcribe"
 
 	"charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
 )
 
 const (
-	defaultModel = "vosk-model-small-ru-0.22"
+	defaultModel = models.DefaultModel
 
 	recordStarted  = "▶️ recording started"
 	recordFinished = "⏹️ recording finished"
@@ -32,14 +33,15 @@ const (
 
 // Recognizer records audio and recognizes speech with the selected model.
 type Recognizer interface {
-	// Start loads model and recognizes speech, stopping after wait seconds of
-	// silence or when ctx is canceled.
-	Start(ctx context.Context, model string, wait int) (string, error)
+	// Start loads model using backend and recognizes speech, stopping after
+	// wait seconds of silence or when ctx is canceled. An empty backend uses
+	// the default configured on the recognizer.
+	Start(ctx context.Context, model string, wait int, backend transcribe.Backend) (string, error)
 }
 
 // ModelManager manages local and remote speech recognition models.
 type ModelManager interface {
-	// Load downloads and unpacks model, writing download progress to progress
+	// Load downloads and installs model, writing download progress to progress
 	// when it is non-nil.
 	Load(ctx context.Context, model string, progress io.Writer) error
 	// Avail lists models available for download.
@@ -76,6 +78,8 @@ type Deps struct {
 	Service Service
 	// ModelDir is the local models directory passed to the service.
 	ModelDir string
+	// Backend is the configured transcribe.cpp compute backend.
+	Backend transcribe.Backend
 	// Notify shows desktop notifications.
 	Notify func(title, body string) error
 	// Copy writes recognized text to the clipboard.
@@ -83,7 +87,8 @@ type Deps struct {
 }
 
 type command struct {
-	deps Deps
+	deps    Deps
+	cpuOnly bool
 }
 
 type recoConfig struct {
@@ -91,6 +96,7 @@ type recoConfig struct {
 	Wait         int
 	NoPaste      bool
 	ModelChanged bool
+	Backend      transcribe.Backend
 }
 
 // New builds the root sluhach command tree.
@@ -101,41 +107,60 @@ func New(deps Deps) *cobra.Command {
 	if deps.Copy == nil {
 		deps.Copy = clip.Clip
 	}
+	if deps.Backend == "" {
+		deps.Backend = transcribe.BackendCPU
+	}
 	cmd := &command{deps: deps}
 	return cmd.rootCmd()
+}
+
+func (cmd *command) backend() transcribe.Backend {
+	if cmd.cpuOnly {
+		return transcribe.BackendCPU
+	}
+	if cmd.deps.Backend == "" {
+		return transcribe.BackendCPU
+	}
+	return cmd.deps.Backend
 }
 
 func (cmd *command) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "sluhach",
 		Short: "Simple speech-to-text tool",
-		Long: `sluhach is a simple speech-to-text CLI tool based on Vosk.
+		Long: `sluhach is a simple speech-to-text CLI tool based on transcribe.cpp.
 
 It can:
   - record audio from the default microphone
-  - recognize speech using locally installed Vosk models
+  - recognize speech in batch using locally installed GGUF models
   - copy recognized text to the clipboard
   - show desktop notifications about recording status
+
+Models are GGUF files from the handy-computer catalog on Hugging Face. Select
+the transcribe.cpp compute backend with SLUHACH_BACKEND (cpu, auto, vulkan,
+cuda, metal) or force CPU with --cpu-only.
 
 Main commands:
   sluhach reco
       Record from microphone and recognize speech.
 
   sluhach model ...
-      Manage speech recognition models (list, load, remove, avail).
+      Manage GGUF speech recognition models (list, load, remove, avail).
 
   sluhach service ...
       Manage the background warm-model service.`,
 		Example: `  sluhach reco
-  sluhach reco -m vosk-model-small-ru-0.22
-  sluhach model list
-  sluhach model avail`,
+  sluhach reco -m gigaam-v3-e2e-rnnt
+  sluhach model load whisper-small
+  sluhach model avail
+  sluhach service start`,
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, _ []string) error { return c.Help() },
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
+	root.PersistentFlags().BoolVar(&cmd.cpuOnly, "cpu-only", false, "force the CPU backend (overrides SLUHACH_BACKEND)")
 	root.AddCommand(cmd.recoCmd())
 	root.AddCommand(cmd.modelCmd())
 	root.AddCommand(cmd.serviceCmd())
@@ -152,28 +177,36 @@ func (cmd *command) recoCmd() *cobra.Command {
 		Use:     "reco (alias:r)",
 		Aliases: []string{"r"},
 		Short:   "Recognize speech",
-		Long: `Records speech from the microphone and recognizes it using the selected model.
+		Long: `Records speech from the microphone and recognizes it with transcribe.cpp
+in batch mode using the selected GGUF model.
 
 By default:
-  - uses the "vosk-model-small-ru-0.22" model
+  - uses the "` + defaultModel + `" model
   - stops recording after several seconds of silence (see the --wait flag)
   - prints the recognized text to the terminal and copies it to the clipboard
+
+The -m flag accepts a model name from the catalog (for example
+parakeet-tdt-0.6b-v3, whisper-small, gigaam-v3-e2e-rnnt) or a path to a
+.gguf file or directory.
 
 Examples:
   sluhach reco
       Record from microphone, recognize and copy the text.
 
-  sluhach reco -m vosk-model-en-us-0.22
-      Use the English model.
+  sluhach reco -m gigaam-v3-e2e-rnnt
+      Use the Russian GigaAM model from the catalog.
 
-  sluhach reco -w 8
-      Wait up to 8 seconds of silence before stopping recording.
+  sluhach reco -m ./models/custom.gguf -w 8
+      Use a custom GGUF file and wait up to 8 seconds of silence.
 
   sluhach reco --no-paste
-      Do not copy the result to the clipboard, only print it to the terminal.`,
+      Do not copy the result to the clipboard, only print it to the terminal.
+
+  sluhach reco --cpu-only
+      Force the CPU backend for in-process recognition.`,
 		Example: `  sluhach reco
-  sluhach reco -m vosk-model-small-ru-0.22
-  sluhach reco -m vosk-model-en-us-0.22 -w 8
+  sluhach reco -m gigaam-v3-e2e-rnnt
+  sluhach reco -m whisper-small -w 8
   sluhach reco --no-paste`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -182,10 +215,11 @@ Examples:
 				Wait:         wait,
 				NoPaste:      noPaste,
 				ModelChanged: c.Flags().Changed("model"),
+				Backend:      cmd.backend(),
 			}, c.OutOrStdout())
 		},
 	}
-	reco.Flags().StringVarP(&model, "model", "m", defaultModel, "Model name")
+	reco.Flags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory")
 	reco.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
 	reco.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
 	return reco
@@ -232,7 +266,7 @@ func (cmd *command) runReco(ctx context.Context, cfg recoConfig, output io.Write
 		}
 	}
 	if !useService {
-		out, err = cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait)
+		out, err = cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend)
 		if err != nil {
 			return fmt.Errorf("recognize: %w", err)
 		}
@@ -263,22 +297,23 @@ func (cmd *command) modelCmd() *cobra.Command {
 		Use:     "model (alias:m)",
 		Aliases: []string{"m"},
 		Short:   "Manage models",
-		Long: `Manage Vosk speech recognition models.
+		Long: `Manage GGUF speech recognition models for transcribe.cpp.
 
   sluhach model list
-      Show models that are already downloaded and available locally.
+      Show installed catalog and custom models in the local models directory.
 
   sluhach model load [name]
-      Download and unpack a model with the given name into the models directory.
+      Download a catalog GGUF model from Hugging Face (with mirror fallback and
+      SHA-256 verification) into the models directory.
 
   sluhach model remove [name]
-      Remove a previously downloaded model from the models directory.
+      Remove a locally installed model from the models directory.
 
   sluhach model avail
-      Show models that are available for download from the remote repository.`,
+      Show the built-in offline catalog of models available for download.`,
 		Example: `  sluhach model list
-  sluhach model load vosk-model-small-ru-0.22
-  sluhach model remove vosk-model-small-ru-0.22
+  sluhach model load whisper-small
+  sluhach model remove whisper-small
   sluhach model avail`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
@@ -290,8 +325,9 @@ func (cmd *command) modelCmd() *cobra.Command {
 			Short: "List installed models",
 			Long: `List models that are already downloaded and available locally.
 
-This command inspects the models directory and prints all models that can be
-used for recognition without additional downloads.`,
+This command inspects the models directory and prints installed catalog models
+and custom GGUF models. Supported layouts are <model-dir>/<name>/<file>.gguf
+and flat <model-dir>/<file>.gguf.`,
 			Example: "  sluhach model list",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
@@ -301,14 +337,16 @@ used for recognition without additional downloads.`,
 		{
 			Use:   "load [name]",
 			Short: "Download a model",
-			Long: `Download and unpack a Vosk model by name.
+			Long: `Download a GGUF catalog model by name from Hugging Face.
 
-The model archive is fetched from the configured base URL and extracted into
-the local models directory. If the model is already present, the command
-returns an error.`,
+The model is fetched from huggingface.co/handy-computer with a mirror fallback,
+verified against the pinned SHA-256 checksum and installed as
+<model-dir>/<name>/<file>.gguf. A local Hugging Face cache entry is reused when
+present. If the model is already installed with a valid checksum, the command
+succeeds without downloading again.`,
 			Args: cobra.ExactArgs(1),
-			Example: `  sluhach model load vosk-model-small-ru-0.22
-  sluhach model load vosk-model-en-us-0.22`,
+			Example: `  sluhach model load whisper-small
+  sluhach model load gigaam-v3-e2e-rnnt`,
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runLoad(c.Context(), args[0], c.OutOrStdout())
 			},
@@ -320,7 +358,7 @@ returns an error.`,
 
 This does not affect any remote resources, only local files are deleted.`,
 			Args:    cobra.ExactArgs(1),
-			Example: "  sluhach model remove vosk-model-small-ru-0.22",
+			Example: "  sluhach model remove whisper-small",
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runRemove(c.Context(), args[0])
 			},
@@ -328,10 +366,10 @@ This does not affect any remote resources, only local files are deleted.`,
 		{
 			Use:   "avail",
 			Short: "List models available for download",
-			Long: `Show models that are available for download from the remote repository.
+			Long: `Show models that are available for download from the built-in offline catalog.
 
-The list is fetched from the remote server and includes language, name, size
-and a short description for each model.`,
+The catalog is embedded in sluhach and requires no network access. It includes
+language, name, size and a short description for each GGUF model.`,
 			Example: "  sluhach model avail",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {

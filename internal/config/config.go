@@ -10,11 +10,13 @@ import (
 	"strings"
 
 	"sluhach/pkg/fs"
+	"sluhach/pkg/transcribe"
 )
 
 const (
 	defaultModelDir = "~/.local/share/sluhach"
 	modelDirEnv     = "SLUHACH_MODEL_DIR"
+	backendEnv      = "SLUHACH_BACKEND"
 )
 
 // Config holds validated runtime settings.
@@ -23,6 +25,8 @@ type Config struct {
 	SessionType string
 	// ModelDir is the absolute path to the local models directory.
 	ModelDir string
+	// Backend is the transcribe.cpp compute backend. Defaults to CPU.
+	Backend transcribe.Backend
 }
 
 // New loads the configuration from the environment, validates it and ensures
@@ -55,9 +59,18 @@ func fromEnv(lookup func(string) string, home func() (string, error)) (Config, e
 	if err != nil {
 		return Config{}, fmt.Errorf("model dir %q: %w", modelDir, err)
 	}
+	backend := transcribe.BackendCPU
+	if raw := strings.TrimSpace(lookup(backendEnv)); raw != "" {
+		parsed, err := transcribe.ParseBackend(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: %w", backendEnv, err)
+		}
+		backend = parsed
+	}
 	return Config{
 		SessionType: sessionType,
 		ModelDir:    abs,
+		Backend:     backend,
 	}, nil
 }
 

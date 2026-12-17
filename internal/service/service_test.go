@@ -342,6 +342,43 @@ func TestDaemonRemovesDirectoryOnSignal(t *testing.T) {
 	}
 }
 
+func TestBackendPreservedOnRestart(t *testing.T) {
+	root := t.TempDir()
+	svc := New(root)
+	ctx := context.Background()
+	opts := testOptions(t)
+	opts.Backend = "vulkan"
+
+	reply, _, err := svc.Start(ctx, opts)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		_ = svc.Stop(context.Background())
+	}()
+	if reply.Options.Backend != "vulkan" {
+		t.Fatalf("start backend = %q, want vulkan", reply.Options.Backend)
+	}
+
+	next := opts
+	next.Backend = "cpu"
+	restarted, err := svc.Restart(ctx, next, Changed{})
+	if err != nil {
+		t.Fatalf("restart preserving backend: %v", err)
+	}
+	if restarted.Options.Backend != "vulkan" {
+		t.Fatalf("preserved backend = %q, want vulkan", restarted.Options.Backend)
+	}
+
+	restarted, err = svc.Restart(ctx, next, Changed{Backend: true})
+	if err != nil {
+		t.Fatalf("restart switching backend: %v", err)
+	}
+	if restarted.Options.Backend != "cpu" {
+		t.Fatalf("switched backend = %q, want cpu", restarted.Options.Backend)
+	}
+}
+
 func TestServiceDirectoryMustBePrivate(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, fmt.Sprintf("sluhach-%d", os.Getuid()))

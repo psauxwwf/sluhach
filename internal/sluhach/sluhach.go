@@ -19,10 +19,11 @@ import (
 // Output receives command results; nil keeps Cobra's default stdout.
 func NewCommand(cfg *config.Config, serviceRoot string, output io.Writer) *cobra.Command {
 	root := command.New(command.Deps{
-		Recognizer: stt.New(cfg.ModelDir),
+		Recognizer: stt.NewWithBackend(cfg.ModelDir, cfg.Backend),
 		Models:     models.New(cfg.ModelDir),
 		Service:    service.New(serviceRoot),
 		ModelDir:   cfg.ModelDir,
+		Backend:    cfg.Backend,
 	})
 	if output != nil {
 		root.SetOut(output)

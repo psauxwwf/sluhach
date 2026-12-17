@@ -20,9 +20,10 @@ type Engine struct {
 	model *transcribe.Model
 }
 
-// New returns an engine that loads models from modelDir.
-func New(modelDir string) *Engine {
-	return &Engine{stt: stt.New(modelDir)}
+// New returns an engine that loads models from modelDir using backend. An
+// empty backend selects CPU.
+func New(modelDir string, backend transcribe.Backend) *Engine {
+	return &Engine{stt: stt.NewWithBackend(modelDir, backend)}
 }
 
 // Warm loads model into memory unless it is already loaded.

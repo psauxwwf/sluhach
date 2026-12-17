@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"sluhach/pkg/transcribe"
 )
 
 // DaemonArg is the hidden command-line argument used to re-exec the binary as
@@ -36,11 +38,13 @@ const (
 // ErrNotRunning is returned when the background service is not running.
 var ErrNotRunning = errors.New("service is not running")
 
-// Options describes the model preloaded by the daemon and its idle policy.
+// Options describes the model preloaded by the daemon, its compute backend
+// and its idle policy.
 type Options struct {
-	ModelDir    string        `json:"model_dir"`
-	Model       string        `json:"model"`
-	IdleTimeout time.Duration `json:"idle_timeout"`
+	ModelDir    string             `json:"model_dir"`
+	Model       string             `json:"model"`
+	IdleTimeout time.Duration      `json:"idle_timeout"`
+	Backend     transcribe.Backend `json:"backend,omitempty"`
 }
 
 // Validate reports whether the options are usable by the daemon.
@@ -53,6 +57,11 @@ func (o Options) Validate() error {
 	}
 	if o.IdleTimeout <= 0 {
 		return errors.New("idle timeout must be positive")
+	}
+	if o.Backend != "" {
+		if _, err := transcribe.ParseBackend(string(o.Backend)); err != nil {
+			return fmt.Errorf("backend: %w", err)
+		}
 	}
 	return nil
 }
@@ -90,6 +99,7 @@ type Engine interface {
 type Changed struct {
 	Model       bool
 	IdleTimeout bool
+	Backend     bool
 }
 
 // Service manages the background daemon lifecycle and talks to it over a Unix
@@ -208,11 +218,17 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed Changed) (R
 		if merged.ModelDir == "" {
 			merged.ModelDir = opts.ModelDir
 		}
+		if merged.Backend == "" {
+			merged.Backend = opts.Backend
+		}
 		if changed.Model {
 			merged.Model = opts.Model
 		}
 		if changed.IdleTimeout {
 			merged.IdleTimeout = opts.IdleTimeout
+		}
+		if changed.Backend {
+			merged.Backend = opts.Backend
 		}
 		if err := merged.Validate(); err != nil {
 			return Reply{}, fmt.Errorf("previous service options: %w", err)

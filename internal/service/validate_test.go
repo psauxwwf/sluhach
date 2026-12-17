@@ -3,6 +3,8 @@ package service
 import (
 	"testing"
 	"time"
+
+	"sluhach/pkg/transcribe"
 )
 
 func TestOptionsValidate(t *testing.T) {
@@ -23,6 +25,15 @@ func TestOptionsValidate(t *testing.T) {
 		{
 			name:    "empty model",
 			opts:    Options{ModelDir: "/models", IdleTimeout: time.Minute},
+			wantErr: true,
+		},
+		{
+			name: "valid backend",
+			opts: Options{ModelDir: "/models", Model: "model-a", IdleTimeout: time.Minute, Backend: transcribe.BackendVulkan},
+		},
+		{
+			name:    "invalid backend",
+			opts:    Options{ModelDir: "/models", Model: "model-a", IdleTimeout: time.Minute, Backend: transcribe.Backend("opencl")},
 			wantErr: true,
 		},
 		{

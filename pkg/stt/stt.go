@@ -30,10 +30,13 @@ type transcriptionSession interface {
 // model directory.
 type SpeechToText struct {
 	modelDir string
+	backend  transcribe.Backend
 
-	newCapture   func() audioCapture
-	newSession   func(*transcribe.Model) (transcriptionSession, error)
-	capabilities func(*transcribe.Model) (transcribe.Capabilities, error)
+	initBackend     func(transcribe.Backend) error
+	loadNativeModel func(string) (*transcribe.Model, error)
+	newCapture      func() audioCapture
+	newSession      func(*transcribe.Model) (transcriptionSession, error)
+	capabilities    func(*transcribe.Model) (transcribe.Capabilities, error)
 
 	maxDuration      time.Duration
 	silenceThreshold float32
@@ -45,14 +48,29 @@ type recording struct {
 	speech  bool
 }
 
-// New returns a SpeechToText that loads models from modelDir.
+// New returns a SpeechToText that loads models from modelDir using the CPU
+// backend.
 //
 // PortAudio development headers are required:
 // sudo apt-get install portaudio19-dev
 // sudo dnf install portaudio-devel
 func New(modelDir string) *SpeechToText {
+	return NewWithBackend(modelDir, transcribe.BackendCPU)
+}
+
+// NewWithBackend returns a SpeechToText that loads models from modelDir using
+// the selected transcribe.cpp backend. An empty backend selects CPU.
+func NewWithBackend(modelDir string, backend transcribe.Backend) *SpeechToText {
+	if backend == "" {
+		backend = transcribe.BackendCPU
+	}
 	return &SpeechToText{
 		modelDir: modelDir,
+		backend:  backend,
+		initBackend: func(b transcribe.Backend) error {
+			return transcribe.Init(b)
+		},
+		loadNativeModel: transcribe.LoadModel,
 		newCapture: func() audioCapture {
 			return &portaudioCapture{}
 		},
@@ -75,11 +93,24 @@ func New(modelDir string) *SpeechToText {
 // may be a model name (directory or flat .gguf file under ModelDir) or a path
 // to a .gguf file or directory.
 func (s *SpeechToText) LoadModel(name string) (*transcribe.Model, error) {
+	return s.loadModel(name, s.backend)
+}
+
+func (s *SpeechToText) loadModel(name string, backend transcribe.Backend) (*transcribe.Model, error) {
+	if backend == "" {
+		backend = s.backend
+	}
+	if backend == "" {
+		backend = transcribe.BackendCPU
+	}
 	path, err := resolveModelPath(s.modelDir, name)
 	if err != nil {
 		return nil, err
 	}
-	model, err := transcribe.LoadModel(path)
+	if err := s.initBackend(backend); err != nil {
+		return nil, fmt.Errorf("init transcribe backend %q: %w", backend, err)
+	}
+	model, err := s.loadNativeModel(path)
 	if err != nil {
 		return nil, fmt.Errorf("load model %q: %w", name, err)
 	}
@@ -259,9 +290,10 @@ func splitAudio(samples []float32, maxAudioMS int64) [][]float32 {
 	return parts
 }
 
-// Start loads the model name and recognizes speech using it.
-func (s *SpeechToText) Start(ctx context.Context, name string, wait int) (string, error) {
-	model, err := s.LoadModel(name)
+// Start loads the model name using backend and recognizes speech using it. An
+// empty backend uses the backend configured on the SpeechToText.
+func (s *SpeechToText) Start(ctx context.Context, name string, wait int, backend transcribe.Backend) (string, error) {
+	model, err := s.loadModel(name, backend)
 	if err != nil {
 		return "", err
 	}

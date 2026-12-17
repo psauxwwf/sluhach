@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sluhach/pkg/transcribe"
 )
 
 func envLookup(values map[string]string) func(string) string {
@@ -37,6 +39,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendCPU,
 			},
 		},
 		{
@@ -49,6 +52,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "x11",
 				ModelDir:    "/var/lib/sluhach/models",
+				Backend:     transcribe.BackendCPU,
 			},
 		},
 		{
@@ -61,6 +65,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test/models",
+				Backend:     transcribe.BackendCPU,
 			},
 		},
 		{
@@ -73,6 +78,7 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    "/home/test",
+				Backend:     transcribe.BackendCPU,
 			},
 		},
 		{
@@ -85,7 +91,43 @@ func TestFromEnv(t *testing.T) {
 			want: Config{
 				SessionType: "wayland",
 				ModelDir:    filepath.Join(cwd, "models"),
+				Backend:     transcribe.BackendCPU,
 			},
+		},
+		{
+			name: "explicit backend",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				backendEnv:         "vulkan",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendVulkan,
+			},
+		},
+		{
+			name: "backend normalized",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				backendEnv:         "  Auto ",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendAuto,
+			},
+		},
+		{
+			name: "invalid backend",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				backendEnv:         "opencl",
+			},
+			home:        "/home/test",
+			wantErrText: "SLUHACH_BACKEND",
 		},
 		{
 			name:        "missing session type",

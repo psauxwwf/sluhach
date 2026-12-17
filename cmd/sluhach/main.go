@@ -1,5 +1,5 @@
 // Command sluhach records speech from the microphone and recognizes it with
-// local Vosk models.
+// local transcribe.cpp GGUF models.
 package main
 
 import (

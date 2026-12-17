@@ -3,6 +3,8 @@ package stt
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -417,5 +419,90 @@ func TestRecognizeCaptureStartError(t *testing.T) {
 	_, stopped, stopCalls := capture.state()
 	if !stopped || stopCalls != 1 {
 		t.Fatalf("capture stopped=%v stopCalls=%d, want cleanup stop", stopped, stopCalls)
+	}
+}
+
+func TestNewWithBackendDefaultsToCPU(t *testing.T) {
+	s := NewWithBackend("", "")
+	if s.backend != transcribe.BackendCPU {
+		t.Fatalf("backend = %q, want cpu", s.backend)
+	}
+}
+
+func TestLoadModelInitializesBackend(t *testing.T) {
+	modelDir := t.TempDir()
+	modelPath := filepath.Join(modelDir, "custom.gguf")
+	if err := os.WriteFile(modelPath, []byte("gguf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithBackend(modelDir, transcribe.BackendVulkan)
+	var (
+		initBackend transcribe.Backend
+		loadedPath  string
+	)
+	s.initBackend = func(b transcribe.Backend) error {
+		initBackend = b
+		return nil
+	}
+	s.loadNativeModel = func(path string) (*transcribe.Model, error) {
+		loadedPath = path
+		return &transcribe.Model{}, nil
+	}
+	model, err := s.LoadModel("custom")
+	if err != nil {
+		t.Fatalf("LoadModel: %v", err)
+	}
+	if model == nil {
+		t.Fatal("LoadModel returned nil model")
+	}
+	if initBackend != transcribe.BackendVulkan {
+		t.Fatalf("initBackend = %q, want vulkan", initBackend)
+	}
+	if loadedPath != modelPath {
+		t.Fatalf("loadedPath = %q, want %q", loadedPath, modelPath)
+	}
+}
+
+func TestLoadModelInitBackendError(t *testing.T) {
+	modelDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modelDir, "custom.gguf"), []byte("gguf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithBackend(modelDir, transcribe.BackendCPU)
+	s.initBackend = func(transcribe.Backend) error {
+		return errors.New("backend already initialized as \"cpu\"")
+	}
+	loaded := false
+	s.loadNativeModel = func(string) (*transcribe.Model, error) {
+		loaded = true
+		return &transcribe.Model{}, nil
+	}
+	if _, err := s.LoadModel("custom"); err == nil || !contains(err.Error(), "init transcribe backend") {
+		t.Fatalf("LoadModel error = %v, want init transcribe backend context", err)
+	}
+	if loaded {
+		t.Fatal("native model loaded despite backend init failure")
+	}
+}
+
+func TestLoadModelBackendOverride(t *testing.T) {
+	modelDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modelDir, "custom.gguf"), []byte("gguf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithBackend(modelDir, transcribe.BackendCPU)
+	var initBackend transcribe.Backend
+	s.initBackend = func(b transcribe.Backend) error {
+		initBackend = b
+		return nil
+	}
+	s.loadNativeModel = func(string) (*transcribe.Model, error) {
+		return &transcribe.Model{}, nil
+	}
+	if _, err := s.loadModel("custom", transcribe.BackendVulkan); err != nil {
+		t.Fatalf("loadModel: %v", err)
+	}
+	if initBackend != transcribe.BackendVulkan {
+		t.Fatalf("initBackend = %q, want vulkan", initBackend)
 	}
 }
