@@ -5,6 +5,7 @@ package sluhach
 import (
 	"io"
 
+	"sluhach/internal/btprofile"
 	"sluhach/internal/command"
 	"sluhach/internal/config"
 	"sluhach/internal/service"
@@ -18,13 +19,16 @@ import (
 // NewCommand builds the root CLI command using production dependencies.
 // Output receives command results; nil keeps Cobra's default stdout.
 func NewCommand(cfg *config.Config, serviceRoot string, output io.Writer) *cobra.Command {
+	profiles := btprofile.New()
 	root := command.New(command.Deps{
-		Recognizer:  stt.NewWithBackend(cfg.ModelDir, cfg.Backend),
-		Models:      models.New(cfg.ModelDir),
-		Service:     service.New(serviceRoot),
-		ModelDir:    cfg.ModelDir,
-		ControlRoot: serviceRoot,
-		Backend:     cfg.Backend,
+		Recognizer:   stt.NewWithBackend(cfg.ModelDir, cfg.Backend),
+		Models:       models.New(cfg.ModelDir),
+		Service:      service.New(serviceRoot),
+		ModelDir:     cfg.ModelDir,
+		ControlRoot:  serviceRoot,
+		Backend:      cfg.Backend,
+		Input:        cfg.Input,
+		PrepareInput: profiles.Prepare,
 	})
 	if output != nil {
 		root.SetOut(output)

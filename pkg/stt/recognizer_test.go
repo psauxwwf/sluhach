@@ -50,6 +50,7 @@ func TestInt16ToFloat32(t *testing.T) {
 
 type fakeCapture struct {
 	mu        sync.Mutex
+	input     string
 	chunks    []audioChunk
 	startErr  error
 	stopErr   error
@@ -142,12 +143,15 @@ func (f *fakeSession) callSizes() []int {
 }
 
 func newTestRecognizer(
-	capture audioCapture,
+	capture *fakeCapture,
 	caps transcribe.Capabilities,
 	session transcriptionSession,
 ) (*Recognizer, *int) {
 	s := New("")
-	s.newCapture = func() audioCapture { return capture }
+	s.newCapture = func(input string) audioCapture {
+		capture.input = input
+		return capture
+	}
 	s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
 		return caps, nil
 	}
@@ -160,6 +164,26 @@ func newTestRecognizer(
 		return session, nil
 	}
 	return s, created
+}
+
+func TestRecognizeWithInputSelectsDevice(t *testing.T) {
+	capture := &fakeCapture{chunks: []audioChunk{{
+		samples: constantSamples(0.5, 800),
+		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+	}}}
+	s, _ := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{texts: []string{"hello"}})
+	s.maxDuration = 50 * time.Millisecond
+
+	text, err := s.RecognizeWithInput(context.Background(), &transcribe.Model{}, 5, "Starship/Matisse")
+	if err != nil {
+		t.Fatalf("RecognizeWithInput error = %v", err)
+	}
+	if text != "hello" {
+		t.Fatalf("text = %q, want hello", text)
+	}
+	if capture.input != "Starship/Matisse" {
+		t.Fatalf("capture input = %q, want Starship/Matisse", capture.input)
+	}
 }
 
 func TestRecognizeShortAudioTranscribes(t *testing.T) {

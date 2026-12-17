@@ -60,9 +60,12 @@ func (f *fakeEngine) Unload() {
 	f.mu.Unlock()
 }
 
-func (f *fakeEngine) Recognize(ctx context.Context, model string, wait int) (string, error) {
+func (f *fakeEngine) Recognize(ctx context.Context, model string, wait int, input string) (string, error) {
 	if err := f.Warm(ctx, model); err != nil {
 		return "", err
+	}
+	if wait == 55 {
+		return "input:" + input, nil
 	}
 	if wait == 99 {
 		return "", errors.New("recognition failed")
@@ -135,11 +138,11 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		t.Fatalf("duplicate start: %+v, %v, %v", duplicate, alreadyRunning, err)
 	}
 
-	text, err := svc.Recognize(ctx, "", 5)
+	text, err := svc.Recognize(ctx, "", 5, "")
 	if err != nil || text != "text:model-a:5" {
 		t.Fatalf("recognize default model: %q, %v", text, err)
 	}
-	text, err = svc.Recognize(ctx, "model-b", 7)
+	text, err = svc.Recognize(ctx, "model-b", 7, "")
 	if err != nil || text != "text:model-b:7" {
 		t.Fatalf("recognize selected model: %q, %v", text, err)
 	}
@@ -147,8 +150,12 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 	if err != nil || info.LoadedModel != "model-b" {
 		t.Fatalf("info after model switch: %+v, %v", info, err)
 	}
-	if _, err := svc.Recognize(ctx, "", 99); err == nil || !strings.Contains(err.Error(), "recognition failed") {
+	if _, err := svc.Recognize(ctx, "", 99, ""); err == nil || !strings.Contains(err.Error(), "recognition failed") {
 		t.Fatalf("recognize failure: %v", err)
+	}
+	text, err = svc.Recognize(ctx, "", 55, "custom-mic")
+	if err != nil || text != "input:custom-mic" {
+		t.Fatalf("recognize with input: %q, %v", text, err)
 	}
 
 	restarted, err := svc.Restart(ctx, Options{
@@ -291,7 +298,7 @@ func TestModelUnloadsAfterIdleTimeout(t *testing.T) {
 	}
 
 	waitLoaded("")
-	text, err := svc.Recognize(ctx, "", 5)
+	text, err := svc.Recognize(ctx, "", 5, "")
 	if err != nil || text != "text:model-a:5" {
 		t.Fatalf("recognize after unload: %q, %v", text, err)
 	}
@@ -313,7 +320,7 @@ func TestModelStaysLoadedWhileRecognizing(t *testing.T) {
 	defer func() {
 		_ = svc.Stop(context.Background())
 	}()
-	text, err := svc.Recognize(ctx, "", 42)
+	text, err := svc.Recognize(ctx, "", 42, "")
 	if err != nil || text != "text:model-a:42" {
 		t.Fatalf("slow recognize: %q, %v", text, err)
 	}
@@ -347,7 +354,7 @@ func TestStopRecordingStopsActiveRecognition(t *testing.T) {
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		text, err := svc.Recognize(ctx, "", 77)
+		text, err := svc.Recognize(ctx, "", 77, "")
 		resultCh <- result{text, err}
 	}()
 
@@ -434,6 +441,43 @@ func TestBackendPreservedOnRestart(t *testing.T) {
 	}
 	if restarted.Options.Backend != "cpu" {
 		t.Fatalf("switched backend = %q, want cpu", restarted.Options.Backend)
+	}
+}
+
+func TestInputPreservedOnRestart(t *testing.T) {
+	root := t.TempDir()
+	svc := New(root)
+	ctx := context.Background()
+	opts := testOptions(t)
+	opts.Input = "first-mic"
+
+	reply, _, err := svc.Start(ctx, opts)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		_ = svc.Stop(context.Background())
+	}()
+	if reply.Options.Input != "first-mic" {
+		t.Fatalf("start input = %q, want first-mic", reply.Options.Input)
+	}
+
+	next := opts
+	next.Input = "second-mic"
+	restarted, err := svc.Restart(ctx, next, OptionChanges{})
+	if err != nil {
+		t.Fatalf("restart preserving input: %v", err)
+	}
+	if restarted.Options.Input != "first-mic" {
+		t.Fatalf("preserved input = %q, want first-mic", restarted.Options.Input)
+	}
+
+	restarted, err = svc.Restart(ctx, next, OptionChanges{Input: true})
+	if err != nil {
+		t.Fatalf("restart switching input: %v", err)
+	}
+	if restarted.Options.Input != "second-mic" {
+		t.Fatalf("switched input = %q, want second-mic", restarted.Options.Input)
 	}
 }
 

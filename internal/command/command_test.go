@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -25,13 +26,15 @@ type fakeRecognizer struct {
 	model    string
 	wait     int
 	backend  transcribe.Backend
+	input    string
 }
 
-func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend) (string, error) {
+func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string) (string, error) {
 	f.called = true
 	f.model = model
 	f.wait = wait
 	f.backend = backend
+	f.input = input
 	if f.calledCh != nil {
 		select {
 		case f.calledCh <- struct{}{}:
@@ -89,6 +92,7 @@ type fakeService struct {
 	recognizeErr     error
 	recognizeModel   string
 	recognizeWait    int
+	recognizeInput   string
 	stopRecording    bool
 	stopRecordingErr error
 	reply            service.Reply
@@ -110,10 +114,11 @@ func (f *fakeService) Info(context.Context) (service.Reply, error) {
 	return f.infoReply, f.infoErr
 }
 
-func (f *fakeService) Recognize(_ context.Context, model string, wait int) (string, error) {
+func (f *fakeService) Recognize(_ context.Context, model string, wait int, input string) (string, error) {
 	f.recognizeCalled = true
 	f.recognizeModel = model
 	f.recognizeWait = wait
+	f.recognizeInput = input
 	return f.recognizeText, f.recognizeErr
 }
 
@@ -146,11 +151,15 @@ func (f *fakeService) Restart(_ context.Context, opts service.Options, changed s
 }
 
 type testDeps struct {
-	deps   Deps
-	rec    *fakeRecognizer
-	models *fakeManager
-	svc    *fakeService
-	copied []string
+	deps         Deps
+	rec          *fakeRecognizer
+	models       *fakeManager
+	svc          *fakeService
+	copied       []string
+	prepared     []string
+	restored     int
+	prepareError error
+	restoreError error
 }
 
 func newTestDeps(t *testing.T) *testDeps {
@@ -160,12 +169,28 @@ func newTestDeps(t *testing.T) *testDeps {
 		models: &fakeManager{},
 		svc:    &fakeService{infoErr: service.ErrNotRunning},
 	}
+	controlRoot, err := os.MkdirTemp("", "slh-ctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(controlRoot) })
 	td.deps = Deps{
 		Recognizer:  td.rec,
 		Models:      td.models,
 		Service:     td.svc,
 		ModelDir:    t.TempDir(),
-		ControlRoot: t.TempDir(),
+		ControlRoot: controlRoot,
+		PrepareInput: func(_ context.Context, input string) (func() error, error) {
+			td.prepared = append(td.prepared, input)
+			if td.prepareError != nil {
+				return nil, td.prepareError
+			}
+			return func() error {
+				td.restored++
+				return td.restoreError
+			}, nil
+		},
+		ListInputs: func() ([]stt.InputDevice, error) { return nil, nil },
 		Copy: func(text string) error {
 			td.copied = append(td.copied, text)
 			return nil
@@ -203,7 +228,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "recognize",
 			args: []string{"recognize", "--help"},
-			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", models.DefaultModel},
+			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", models.DefaultModel},
 		},
 		{
 			name: "models",
@@ -223,7 +248,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "service",
 			args: []string{"service", "--help"},
-			want: []string{"--model", "--idle-timeout", "start", "stop", "restart"},
+			want: []string{"--model", "--idle-timeout", "--input", "start", "stop", "restart"},
 		},
 		{
 			name: "service start",
@@ -347,6 +372,127 @@ func TestRecognizeDefaultModel(t *testing.T) {
 	}
 }
 
+func TestRecognizeInputSelection(t *testing.T) {
+	t.Run("local configured input", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Input = "configured-mic"
+		if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.input != "configured-mic" {
+			t.Fatalf("recognizer input = %q, want configured-mic", td.rec.input)
+		}
+		if len(td.prepared) != 1 || td.prepared[0] != "configured-mic" {
+			t.Fatalf("prepared = %v, want [configured-mic]", td.prepared)
+		}
+		if td.restored != 1 {
+			t.Fatalf("restored = %d, want 1", td.restored)
+		}
+	})
+
+	t.Run("flag overrides configured input", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Input = "configured-mic"
+		if _, err := execute(t, td.deps, "recognize", "--input", "flag-mic", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.rec.input != "flag-mic" {
+			t.Fatalf("recognizer input = %q, want flag-mic", td.rec.input)
+		}
+	})
+
+	t.Run("service configured input default", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.infoReply = service.Reply{Options: service.Options{Input: "service-mic"}}
+		if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeInput != "service-mic" {
+			t.Fatalf("service input = %q, want service-mic", td.svc.recognizeInput)
+		}
+		if len(td.prepared) != 1 || td.prepared[0] != "service-mic" {
+			t.Fatalf("prepared = %v, want [service-mic]", td.prepared)
+		}
+	})
+
+	t.Run("flag overrides service input", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.infoReply = service.Reply{Options: service.Options{Input: "service-mic"}}
+		if _, err := execute(t, td.deps, "recognize", "--input", "flag-mic", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeInput != "flag-mic" {
+			t.Fatalf("service input = %q, want flag-mic", td.svc.recognizeInput)
+		}
+	})
+
+	t.Run("explicit empty flag resets service input", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.infoErr = nil
+		td.svc.infoReply = service.Reply{Options: service.Options{Input: "service-mic"}}
+		if _, err := execute(t, td.deps, "recognize", "--input", "", "--no-paste"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeInput != "" {
+			t.Fatalf("service input = %q, want empty", td.svc.recognizeInput)
+		}
+	})
+}
+
+func TestRecognizePrepareInputError(t *testing.T) {
+	td := newTestDeps(t)
+	td.prepareError = errors.New("switch failed")
+	_, err := execute(t, td.deps, "recognize", "--no-paste")
+	if err == nil || !strings.Contains(err.Error(), "prepare audio input") {
+		t.Fatalf("err = %v, want prepare error", err)
+	}
+	if td.rec.called {
+		t.Fatal("recognizer ran after input preparation failed")
+	}
+	if td.restored != 0 {
+		t.Fatalf("restored = %d, want 0", td.restored)
+	}
+}
+
+func TestRecognizePrepareInputRestoreError(t *testing.T) {
+	td := newTestDeps(t)
+	td.restoreError = errors.New("restore failed")
+	out, err := execute(t, td.deps, "recognize", "--no-paste")
+	if err == nil || !strings.Contains(err.Error(), "restore audio input") {
+		t.Fatalf("err = %v, want restore error", err)
+	}
+	if !strings.Contains(out, "local text") {
+		t.Fatalf("output = %q, want recognized text", out)
+	}
+}
+
+func TestRecognizeListInputs(t *testing.T) {
+	td := newTestDeps(t)
+	td.deps.ListInputs = func() ([]stt.InputDevice, error) {
+		return []stt.InputDevice{
+			{Index: 8, Name: "default", HostAPI: "ALSA", Default: true},
+			{Index: 11, Name: "Starship/Matisse HD Audio Controller Analog Stereo", HostAPI: "JACK"},
+		}, nil
+	}
+	out, err := execute(t, td.deps, "recognize", "--list-inputs")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	for _, want := range []string{"Host API", "ALSA", "JACK", "default", "Starship/Matisse", "*"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+	if td.rec.called || td.svc.recognizeCalled {
+		t.Fatal("recognize ran despite --list-inputs")
+	}
+	if len(td.prepared) != 0 {
+		t.Fatalf("prepared = %v", td.prepared)
+	}
+}
+
 func TestRecognizeBackendSelection(t *testing.T) {
 	tests := []struct {
 		name string
@@ -434,12 +580,18 @@ func TestRecognizeSecondInvocationStopsRecording(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first recognize did not call recognizer")
 	}
+	if len(td.prepared) != 1 {
+		t.Fatalf("prepared after first start = %v, want one entry", td.prepared)
+	}
 	secondOut, err := execute(t, td.deps, "recognize", "--no-paste")
 	if err != nil {
 		t.Fatalf("second recognize: %v", err)
 	}
 	if !strings.Contains(secondOut, recordStopped) {
 		t.Fatalf("second output = %q, want stopping message", secondOut)
+	}
+	if len(td.prepared) != 1 {
+		t.Fatalf("prepared after stop request = %v, want one entry", td.prepared)
 	}
 	first := <-firstCh
 	if first.err != nil {
@@ -732,6 +884,35 @@ func TestServiceCommands(t *testing.T) {
 		}
 		if !strings.Contains(out, "Service restarted (pid 123, model model-a)") {
 			t.Fatalf("output = %q", out)
+		}
+	})
+
+	t.Run("input selection", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.svc.reply = reply
+		if _, err := execute(t, td.deps, "service", "--input", "service-mic", "start"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.startOpts.Input != "service-mic" {
+			t.Fatalf("start input = %q, want service-mic", td.svc.startOpts.Input)
+		}
+
+		td = newTestDeps(t)
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.restartChanged.Input {
+			t.Fatalf("changed input without flag: %+v", td.svc.restartChanged)
+		}
+
+		td = newTestDeps(t)
+		td.svc.restartReply = reply
+		if _, err := execute(t, td.deps, "service", "--input", "new-mic", "restart"); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.restartChanged.Input || td.svc.restartOpts.Input != "new-mic" {
+			t.Fatalf("restart input changed=%v opts=%q", td.svc.restartChanged.Input, td.svc.restartOpts.Input)
 		}
 	})
 

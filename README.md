@@ -3,8 +3,8 @@
 Simple speech‑to‑text CLI tool based on
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0.
 
-`sluhach` records audio from your default microphone, recognizes speech locally
-in batch mode using GGUF models from
+`sluhach` records audio from your default or selected microphone, recognizes
+speech locally in batch mode using GGUF models from
 [huggingface.co/handy-computer](https://huggingface.co/handy-computer), and
 copies recognized text to the clipboard. Recording stops automatically after a
 period of silence detected in Go. It also includes commands to manage local and
@@ -12,7 +12,11 @@ downloadable models and a background service that keeps a model warm in memory.
 
 ## Features
 
-- Record from the default microphone and convert speech to text
+- Record from the default microphone or an explicitly selected input device and
+  convert speech to text
+- Automatic Bluetooth profile switching when recording from a Bluetooth headset
+  in A2DP mode: switch to a headset profile with a microphone before recording
+  and restore the previous profile afterwards
 - Fully local batch recognition with transcribe.cpp and GGUF models (no external
   API calls)
 - Automatic stop after a period of silence
@@ -126,8 +130,11 @@ gsettings set "${CUSTOM_SCHEMA}:${CUSTOM_PATH}" binding "$BINDING"
 ```
 
 Adjust `COMMAND` if `sluhach` is installed elsewhere, and change `BINDING` if
-`Super+Alt+R` conflicts with another shortcut. To add another shortcut, use a
-unique `CUSTOM_PATH` (for example
+`Super+Alt+R` conflicts with another shortcut. If you need a specific
+microphone, pass `--input` in `COMMAND` or configure the service with
+`sluhach service --input <device> start`, because desktop shortcuts may not
+inherit your shell environment (including `SLUHACH_INPUT`). To add another
+shortcut, use a unique `CUSTOM_PATH` (for example
 `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach_cpu/`).
 The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
 
@@ -142,6 +149,9 @@ The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
   `cpu`, `vulkan`, `cuda` or `metal`. `auto` probes available GPU devices and
   falls back to CPU when none initializes. Unknown values fail at startup. The
   backend is fixed for the process once the engine is initialized.
+- `SLUHACH_INPUT` – optional microphone input device index or name. Empty (the
+  default) selects the system default input device. Use
+  `sluhach recognize --list-inputs` to see available devices.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
 - `HF_HUB_CACHE`, `HF_HOME` – Hugging Face cache locations. Models already
@@ -168,7 +178,8 @@ sluhach --help
 
 The main functionality is exposed via three top‑level commands:
 
-- `sluhach recognize` – record from the microphone and recognize speech
+- `sluhach recognize` – record from the default or selected microphone and
+  recognize speech
 - `sluhach models` – manage GGUF speech recognition models
 - `sluhach service` – manage the background warm-model service
 
@@ -176,12 +187,13 @@ The main functionality is exposed via three top‑level commands:
 
 ## `recognize` – record and recognize speech
 
-The `recognize` command records from the default microphone and recognizes speech in
-batch mode using a selected GGUF model.
+The `recognize` command records from the default or selected microphone and
+recognizes speech in batch mode using a selected GGUF model.
 
 By default it:
 
 - Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
+- Records from the system default input device (or `SLUHACH_INPUT` when set)
 - Stops recording after several seconds of silence (configurable)
 - Stops recording early when `sluhach recognize` is run again while recording
 - Prints the recognized text to the terminal
@@ -225,6 +237,27 @@ Print the recognized text only (do not copy to clipboard):
 sluhach recognize --no-paste
 ```
 
+List available microphone input devices:
+
+```bash
+sluhach recognize --list-inputs
+```
+
+Record from the built-in laptop microphone while keeping a Bluetooth headset in
+stereo A2DP mode:
+
+```bash
+sluhach recognize --input "Starship/Matisse HD Audio Controller Analog Stereo"
+```
+
+Record from a Bluetooth headset; if it is currently in A2DP mode, `sluhach`
+switches the card to a headset profile with a microphone before recording and
+restores A2DP afterwards:
+
+```bash
+sluhach recognize --input "Nothing Ear (3)"
+```
+
 Force the CPU backend:
 
 ```bash
@@ -246,9 +279,37 @@ sluhach recognize
   - Default: `parakeet-tdt-0.6b-v3`
 - `-w, --wait int` – seconds of silence before recording stops
   - Default: `5`
+- `-i, --input string` – microphone input device index or name (case-insensitive
+  exact name, or a unique substring match). Default: `SLUHACH_INPUT` or the
+  system default input device when empty
+- `--list-inputs` – list available input devices with PortAudio indices, host
+  APIs and names, then exit
 - `--no-paste` – do not copy recognized text to the clipboard
 - `--cpu-only` – force the CPU backend (global flag, overrides
   `SLUHACH_BACKEND`)
+
+### Input selection and Bluetooth profiles
+
+PortAudio enumerates both ALSA devices (for example `default`, `pipewire` and
+hardware `hw:` devices) and PipeWire/JACK nodes such as the built-in analog
+stereo input or `Nothing Ear (3)`. Run `sluhach recognize --list-inputs` to see
+the exact indices and names for your system. Use `--input <index>` or
+`--input <name>`; an unknown or ambiguous name fails with the list of available
+inputs.
+
+When the selected input is a Bluetooth source (for example `Nothing Ear (3)`
+or `bluez_input.*`), or when using the default input and the PulseAudio/PipeWire
+default source is Bluetooth, `sluhach` checks the card profile through `pactl`.
+If the card is in a playback-only profile such as `a2dp-sink`, it switches to a
+headset profile with a microphone (`headset-head-unit` when available, with
+`headset-head-unit-cvsd` as fallback) before recording and restores the
+original profile afterwards, even if recognition fails. Selecting a
+non-Bluetooth input (for example the built-in laptop mic) leaves the Bluetooth
+card in A2DP stereo mode. Classic Bluetooth headsets cannot provide stereo A2DP
+playback and their built-in microphone at the same time; during HFP recording
+the headset audio becomes mono 16 kHz mSBC/CVSD. Profile switching requires
+`pactl` and a PipeWire/PulseAudio server; if they are unavailable, `sluhach`
+still attempts to record from the selected device without switching profiles.
 
 During recording, `sluhach` prints a message indicating that it is listening
 and waiting for silence to stop. Running `sluhach recognize` again while
@@ -261,9 +322,11 @@ confirming that the text was copied to the clipboard.
 If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
 the service uses the model it was configured with; `-m` switches the service to
-the requested model. When the service is not running, recognition runs
-in-process as usual. If the service is already running, it keeps its configured
-compute backend.
+the requested model. Likewise, an explicit `--input` overrides the service's
+configured input for that invocation; without it the `SLUHACH_INPUT` value or
+the service's configured input is used. When the service is not running,
+recognition runs in-process as usual. If the service is already running, it
+keeps its configured compute backend.
 
 ---
 
@@ -279,6 +342,7 @@ is stopped.
 sluhach service start
 sluhach service --model gigaam-v3-e2e-rnnt start
 sluhach service --idle-timeout 30m restart
+sluhach service --input "Starship/Matisse HD Audio Controller Analog Stereo" start
 sluhach service --cpu-only start
 sluhach service stop
 ```
@@ -291,8 +355,8 @@ Commands:
 - `sluhach service stop` – stop the daemon and remove its private runtime
   directory.
 - `sluhach service restart` – restart the daemon. Options from the previous run
-  are preserved unless `--model`, `--idle-timeout` or `--cpu-only` is passed
-  explicitly.
+  are preserved unless `--model`, `--idle-timeout`, `--input` or `--cpu-only` is
+  passed explicitly.
 
 Flags (persistent for all `service` subcommands):
 
@@ -301,6 +365,9 @@ Flags (persistent for all `service` subcommands):
   - Default: `parakeet-tdt-0.6b-v3`
 - `--idle-timeout duration` – unload the model after this idle period
   - Default: `30m`
+- `-i, --input string` – default microphone input device index or name used by
+  the daemon's recognition requests (empty uses the system default device or
+  `SLUHACH_INPUT`)
 - `--cpu-only` – force the CPU backend for the daemon (global flag, overrides
   `SLUHACH_BACKEND`)
 
@@ -442,5 +509,8 @@ custom files (`<model-dir>/<file>.gguf`) are listed.
 - The transcribe.cpp backend is fixed for the lifetime of a process. Changing
   `SLUHACH_BACKEND` affects new `recognize` processes and `service start`/`restart`;
   use `service restart` to apply a different backend to a running service.
+- Bluetooth profile switching uses `pactl` from PATH. It is applied around each
+  `recognize` call (also when the warm service performs the recognition) and
+  restores the previous card profile when recognition ends or fails.
 - Clipboard support depends on the underlying OS support and may behave
   slightly differently across platforms.

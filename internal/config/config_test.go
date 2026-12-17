@@ -134,6 +134,20 @@ func TestFromEnv(t *testing.T) {
 			},
 		},
 		{
+			name: "explicit input",
+			env: map[string]string{
+				"XDG_SESSION_TYPE": "wayland",
+				inputEnv:           "  Starship/Matisse Analog  ",
+			},
+			home: "/home/test",
+			want: Config{
+				SessionType: "wayland",
+				ModelDir:    "/home/test/.local/share/sluhach",
+				Backend:     transcribe.BackendAuto,
+				Input:       "Starship/Matisse Analog",
+			},
+		},
+		{
 			name: "invalid backend",
 			env: map[string]string{
 				"XDG_SESSION_TYPE": "wayland",

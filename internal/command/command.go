@@ -14,6 +14,7 @@ import (
 	"sluhach/internal/service"
 	"sluhach/pkg/clipboard"
 	"sluhach/pkg/models"
+	"sluhach/pkg/stt"
 	"sluhach/pkg/transcribe"
 
 	"charm.land/lipgloss/v2"
@@ -32,10 +33,11 @@ const (
 
 // Recognizer records audio and recognizes speech with the selected model.
 type Recognizer interface {
-	// Start loads model using backend and recognizes speech, stopping after
-	// wait seconds of silence or when ctx is canceled. An empty backend uses
-	// the default configured on the recognizer.
-	Start(ctx context.Context, model string, wait int, backend transcribe.Backend) (string, error)
+	// Start loads model using backend and recognizes speech from input,
+	// stopping after wait seconds of silence or when ctx is canceled. An empty
+	// backend uses the default configured on the recognizer; an empty input
+	// selects the default input device.
+	Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string) (string, error)
 }
 
 // ModelManager manages local and remote speech recognition models.
@@ -56,8 +58,9 @@ type Service interface {
 	// Info returns the current daemon status.
 	Info(ctx context.Context) (service.Reply, error)
 	// Recognize asks the daemon to recognize speech using model (or its
-	// configured default when model is empty).
-	Recognize(ctx context.Context, model string, wait int) (string, error)
+	// configured default when model is empty) and input device (empty selects
+	// the system default).
+	Recognize(ctx context.Context, model string, wait int, input string) (string, error)
 	// StopRecording asks the daemon to stop the active recording early and
 	// reports whether a recognition was active.
 	StopRecording(ctx context.Context) (bool, error)
@@ -85,6 +88,16 @@ type Deps struct {
 	ControlRoot string
 	// Backend is the configured transcribe.cpp compute backend.
 	Backend transcribe.Backend
+	// Input is the default microphone input device index or name. Empty
+	// selects the system default input device.
+	Input string
+	// PrepareInput optionally prepares the selected input before recording
+	// (for example, switching a Bluetooth card to a profile with a
+	// microphone) and returns a cleanup that restores the previous state.
+	PrepareInput func(ctx context.Context, input string) (func() error, error)
+	// ListInputs lists available microphone input devices. Nil uses the
+	// PortAudio enumeration.
+	ListInputs func() ([]stt.InputDevice, error)
 	// Copy writes recognized text to the clipboard.
 	Copy func(text string) error
 }
@@ -100,6 +113,8 @@ type recognizeConfig struct {
 	NoPaste      bool
 	ModelChanged bool
 	Backend      transcribe.Backend
+	Input        string
+	InputChanged bool
 }
 
 // New builds the root sluhach command tree.
@@ -109,6 +124,9 @@ func New(deps Deps) *cobra.Command {
 	}
 	if deps.Backend == "" {
 		deps.Backend = transcribe.BackendAuto
+	}
+	if deps.ListInputs == nil {
+		deps.ListInputs = stt.Inputs
 	}
 	cmd := &command{deps: deps}
 	return cmd.rootCmd()
@@ -131,13 +149,16 @@ func (cmd *command) rootCmd() *cobra.Command {
 		Long: `sluhach is a simple speech-to-text CLI tool based on transcribe.cpp.
 
 It can:
-  - record audio from the default microphone
+  - record audio from the default or a selected microphone
   - recognize speech in batch using locally installed GGUF models
   - copy recognized text to the clipboard
 
 Models are GGUF files from the handy-computer catalog on Hugging Face. Select
-the transcribe.cpp compute backend with SLUHACH_BACKEND (auto, cpu, vulkan,
-cuda, metal; default: auto) or force CPU with --cpu-only.
+the microphone with --input or SLUHACH_INPUT, and the transcribe.cpp compute
+backend with SLUHACH_BACKEND (auto, cpu, vulkan, cuda, metal; default: auto) or
+force CPU with --cpu-only. When recording from a Bluetooth headset in A2DP
+mode, sluhach automatically switches it to a headset profile with a microphone
+and restores the previous profile afterwards.
 
 Main commands:
   sluhach recognize
@@ -168,9 +189,11 @@ Main commands:
 
 func (cmd *command) recognizeCmd() *cobra.Command {
 	var (
-		model   string
-		wait    int
-		noPaste bool
+		model      string
+		wait       int
+		noPaste    bool
+		input      string
+		listInputs bool
 	)
 	recognize := &cobra.Command{
 		Use:     "recognize",
@@ -181,8 +204,15 @@ in batch mode using the selected GGUF model.
 
 By default:
   - uses the "` + defaultModel + `" model
+  - records from the default input device (or SLUHACH_INPUT when set)
   - stops recording after several seconds of silence (see the --wait flag)
   - prints the recognized text to the terminal and copies it to the clipboard
+
+Select another microphone with --input (device index or name; use
+--list-inputs to see available devices). For a Bluetooth headset in A2DP mode,
+the card is switched to a headset profile with a microphone before recording
+and restored afterwards. Selecting a non-Bluetooth microphone (for example the
+built-in laptop mic) keeps A2DP stereo playback intact.
 
 Run "sluhach recognize" again while it is recording to stop recording early
 and recognize the audio captured so far. This also works with a keyboard
@@ -205,6 +235,12 @@ Examples:
   sluhach recognize --no-paste
       Do not copy the result to the clipboard, only print it to the terminal.
 
+  sluhach recognize --input "Starship/Matisse HD Audio Controller Analog Stereo"
+      Record from the built-in microphone and keep Bluetooth A2DP stereo.
+
+  sluhach recognize --list-inputs
+      List available input devices with indices and host APIs.
+
   sluhach recognize --cpu-only
       Force the CPU backend for in-process recognition.`,
 		Example: `  sluhach recognize
@@ -213,18 +249,25 @@ Examples:
   sluhach recognize --no-paste`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if listInputs {
+				return cmd.runListInputs(c.OutOrStdout())
+			}
 			return cmd.runRecognize(c.Context(), recognizeConfig{
 				Model:        model,
 				Wait:         wait,
 				NoPaste:      noPaste,
 				ModelChanged: c.Flags().Changed("model"),
 				Backend:      cmd.backend(),
+				Input:        input,
+				InputChanged: c.Flags().Changed("input"),
 			}, c.OutOrStdout())
 		},
 	}
 	recognize.Flags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory")
 	recognize.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
 	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
+	recognize.Flags().StringVarP(&input, "input", "i", cmd.deps.Input, "microphone input device index or name (empty uses the default device)")
+	recognize.Flags().BoolVar(&listInputs, "list-inputs", false, "list available input devices and exit")
 	return recognize
 }
 
@@ -237,12 +280,18 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	}
 
 	useService := false
+	var serviceOptions service.Options
 	if cmd.deps.Service != nil {
-		if _, err := cmd.deps.Service.Info(ctx); err == nil {
+		if reply, err := cmd.deps.Service.Info(ctx); err == nil {
 			useService = true
+			serviceOptions = reply.Options
 		} else if !errors.Is(err, service.ErrNotRunning) {
 			return fmt.Errorf("contact service: %w", err)
 		}
+	}
+	input := cfg.Input
+	if useService && !cfg.InputChanged && input == "" {
+		input = serviceOptions.Input
 	}
 
 	var session *recordctl.Session
@@ -292,17 +341,25 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	var out string
+	var (
+		out       string
+		resultErr error
+	)
 	if useService {
 		requested := ""
 		if cfg.ModelChanged {
 			requested = cfg.Model
 		}
-		out, err = cmd.deps.Service.Recognize(ctx, requested, cfg.Wait)
+		out, err = cmd.recognizePrepared(ctx, input, func() (string, error) {
+			return cmd.deps.Service.Recognize(ctx, requested, cfg.Wait, input)
+		})
 		if errors.Is(err, service.ErrNotRunning) {
 			useService = false
 		} else if err != nil {
-			return fmt.Errorf("recognize via service: %w", err)
+			if out == "" {
+				return fmt.Errorf("recognize via service: %w", err)
+			}
+			resultErr = fmt.Errorf("recognize via service: %w", err)
 		}
 	}
 	if !useService {
@@ -315,27 +372,71 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 				return cmd.writeRecordingStopped(output)
 			}
 		}
-		out, err = cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend)
+		out, err = cmd.recognizePrepared(ctx, input, func() (string, error) {
+			return cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend, input)
+		})
 		if err != nil {
-			return fmt.Errorf("recognize: %w", err)
+			if out == "" {
+				return fmt.Errorf("recognize: %w", err)
+			}
+			resultErr = fmt.Errorf("recognize: %w", err)
 		}
 	}
 
 	if out == "" {
-		return nil
+		return resultErr
 	}
 	if _, err := fmt.Fprintln(output, out); err != nil {
-		return fmt.Errorf("write output: %w", err)
+		return errors.Join(resultErr, fmt.Errorf("write output: %w", err))
 	}
 	if !cfg.NoPaste {
 		if err := cmd.deps.Copy(out); err != nil {
-			return fmt.Errorf("copy to clipboard: %w", err)
+			return errors.Join(resultErr, fmt.Errorf("copy to clipboard: %w", err))
 		}
 		if _, err := fmt.Fprintln(output, copiedToClip); err != nil {
-			return fmt.Errorf("write output: %w", err)
+			return errors.Join(resultErr, fmt.Errorf("write output: %w", err))
 		}
 	}
-	return nil
+	return resultErr
+}
+
+func (cmd *command) recognizePrepared(
+	ctx context.Context,
+	input string,
+	recognize func() (string, error),
+) (out string, err error) {
+	cleanup := func() error { return nil }
+	if cmd.deps.PrepareInput != nil {
+		cleanup, err = cmd.deps.PrepareInput(ctx, input)
+		if err != nil {
+			return "", fmt.Errorf("prepare audio input: %w", err)
+		}
+		if cleanup == nil {
+			cleanup = func() error { return nil }
+		}
+	}
+	defer func() {
+		if restoreErr := cleanup(); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore audio input: %w", restoreErr))
+		}
+	}()
+	return recognize()
+}
+
+func (cmd *command) runListInputs(output io.Writer) error {
+	inputs, err := cmd.deps.ListInputs()
+	if err != nil {
+		return fmt.Errorf("list inputs: %w", err)
+	}
+	rows := make([][]string, 0, len(inputs))
+	for _, input := range inputs {
+		def := ""
+		if input.Default {
+			def = "*"
+		}
+		rows = append(rows, []string{fmt.Sprint(input.Index), def, input.HostAPI, input.Name})
+	}
+	return writeTable(output, []string{"#", "Default", "Host API", "Name"}, rows)
 }
 
 func (cmd *command) writeRecordingStopped(output io.Writer) error {

@@ -17,6 +17,7 @@ const (
 	defaultModelDir = "~/.local/share/sluhach"
 	modelDirEnv     = "SLUHACH_MODEL_DIR"
 	backendEnv      = "SLUHACH_BACKEND"
+	inputEnv        = "SLUHACH_INPUT"
 )
 
 // Config holds validated runtime settings.
@@ -27,6 +28,9 @@ type Config struct {
 	ModelDir string
 	// Backend is the transcribe.cpp compute backend. Defaults to auto.
 	Backend transcribe.Backend
+	// Input is the microphone input device index or name. Empty selects the
+	// system default input device.
+	Input string
 }
 
 // New loads the configuration from the environment, validates it and ensures
@@ -71,6 +75,7 @@ func fromEnv(lookup func(string) string, home func() (string, error)) (Config, e
 		SessionType: sessionType,
 		ModelDir:    abs,
 		Backend:     backend,
+		Input:       strings.TrimSpace(lookup(inputEnv)),
 	}, nil
 }
 

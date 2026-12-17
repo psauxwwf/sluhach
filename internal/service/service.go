@@ -45,6 +45,7 @@ type Options struct {
 	Model       string             `json:"model"`
 	IdleTimeout time.Duration      `json:"idle_timeout"`
 	Backend     transcribe.Backend `json:"backend,omitempty"`
+	Input       string             `json:"input,omitempty"`
 }
 
 // Validate reports whether the options are usable by the daemon.
@@ -68,9 +69,10 @@ func (o Options) Validate() error {
 
 // Request is a command sent to the daemon over its Unix socket.
 type Request struct {
-	Action string `json:"action"`
-	Model  string `json:"model,omitempty"`
-	Wait   int    `json:"wait,omitempty"`
+	Action string  `json:"action"`
+	Model  string  `json:"model,omitempty"`
+	Wait   int     `json:"wait,omitempty"`
+	Input  *string `json:"input,omitempty"`
 }
 
 // Reply is a daemon response to a Request or the readiness notification.
@@ -92,8 +94,9 @@ type Engine interface {
 	Loaded() string
 	// Unload frees the model currently in memory.
 	Unload()
-	// Recognize records audio and recognizes speech using model.
-	Recognize(ctx context.Context, model string, wait int) (string, error)
+	// Recognize records audio and recognizes speech using model and input
+	// device (empty selects the system default).
+	Recognize(ctx context.Context, model string, wait int, input string) (string, error)
 }
 
 // OptionChanges describes which options the user explicitly set on restart.
@@ -101,6 +104,7 @@ type OptionChanges struct {
 	Model       bool
 	IdleTimeout bool
 	Backend     bool
+	Input       bool
 }
 
 // Service manages the background daemon lifecycle and talks to it over a Unix
@@ -126,12 +130,14 @@ func (s *Service) Info(ctx context.Context) (Reply, error) {
 	return s.infoAt(ctx, s.socketPath())
 }
 
-// Recognize asks the daemon to record audio and recognize speech.
-func (s *Service) Recognize(ctx context.Context, model string, wait int) (string, error) {
+// Recognize asks the daemon to record audio from input and recognize speech.
+// An empty input selects the system default input device.
+func (s *Service) Recognize(ctx context.Context, model string, wait int, input string) (string, error) {
 	reply, err := s.request(ctx, s.socketPath(), Request{
 		Action: "recognize",
 		Model:  model,
 		Wait:   wait,
+		Input:  &input,
 	}, recognizeTimeout)
 	if err != nil {
 		return "", err
@@ -233,6 +239,9 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		if merged.Backend == "" {
 			merged.Backend = opts.Backend
 		}
+		if merged.Input == "" {
+			merged.Input = opts.Input
+		}
 		if changed.Model {
 			merged.Model = opts.Model
 		}
@@ -241,6 +250,9 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		}
 		if changed.Backend {
 			merged.Backend = opts.Backend
+		}
+		if changed.Input {
+			merged.Input = opts.Input
 		}
 		if err := merged.Validate(); err != nil {
 			return Reply{}, fmt.Errorf("previous service options: %w", err)

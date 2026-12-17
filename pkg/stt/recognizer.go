@@ -39,7 +39,7 @@ type Recognizer struct {
 
 	initBackend     func(transcribe.Backend) error
 	loadNativeModel func(string) (*transcribe.Model, error)
-	newCapture      func() audioCapture
+	newCapture      func(input string) audioCapture
 	newSession      func(*transcribe.Model) (transcriptionSession, error)
 	capabilities    func(*transcribe.Model) (transcribe.Capabilities, error)
 
@@ -76,8 +76,8 @@ func NewWithBackend(modelDir string, backend transcribe.Backend) *Recognizer {
 			return transcribe.Init(b)
 		},
 		loadNativeModel: transcribe.LoadModel,
-		newCapture: func() audioCapture {
-			return &portaudioCapture{}
+		newCapture: func(input string) audioCapture {
+			return &portaudioCapture{input: input}
 		},
 		newSession: func(model *transcribe.Model) (transcriptionSession, error) {
 			session, err := transcribe.NewSession(model)
@@ -131,6 +131,13 @@ func (s *Recognizer) loadModel(name string, backend transcribe.Backend) (*transc
 // (or the buffer is empty), Recognize returns an empty string without invoking
 // the transcription engine.
 func (s *Recognizer) Recognize(ctx context.Context, model *transcribe.Model, wait int) (string, error) {
+	return s.RecognizeWithInput(ctx, model, wait, "")
+}
+
+// RecognizeWithInput is like Recognize but captures audio from input, which is
+// a PortAudio input device index or name. An empty input selects the default
+// input device.
+func (s *Recognizer) RecognizeWithInput(ctx context.Context, model *transcribe.Model, wait int, input string) (string, error) {
 	if model == nil {
 		return "", errors.New("model is nil")
 	}
@@ -147,7 +154,7 @@ func (s *Recognizer) Recognize(ctx context.Context, model *transcribe.Model, wai
 	if err != nil {
 		return "", fmt.Errorf("get model capabilities: %w", err)
 	}
-	rec, err := s.record(ctx, wait)
+	rec, err := s.record(ctx, wait, input)
 	if err != nil {
 		return "", err
 	}
@@ -168,8 +175,8 @@ func (s *Recognizer) finish(
 	return s.transcribe(ctx, model, rec.samples, caps)
 }
 
-func (s *Recognizer) record(ctx context.Context, wait int) (recording, error) {
-	capture := s.newCapture()
+func (s *Recognizer) record(ctx context.Context, wait int, input string) (recording, error) {
+	capture := s.newCapture(input)
 	chunks := make(chan audioChunk, captureQueueSize)
 	done := make(chan struct{})
 
@@ -333,14 +340,15 @@ func splitAudio(samples []float32, maxAudioMillis int64) [][]float32 {
 	return parts
 }
 
-// Start loads the model name using backend and recognizes speech using it. An
-// empty backend uses the backend configured on the Recognizer.
-func (s *Recognizer) Start(ctx context.Context, name string, wait int, backend transcribe.Backend) (string, error) {
+// Start loads the model name using backend and recognizes speech from input
+// using it. An empty backend uses the backend configured on the Recognizer; an
+// empty input selects the default input device.
+func (s *Recognizer) Start(ctx context.Context, name string, wait int, backend transcribe.Backend, input string) (string, error) {
 	model, err := s.loadModel(name, backend)
 	if err != nil {
 		return "", err
 	}
 	defer model.Free()
 
-	return s.Recognize(ctx, model, wait)
+	return s.RecognizeWithInput(ctx, model, wait, input)
 }

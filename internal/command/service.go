@@ -16,12 +16,14 @@ type serviceConfig struct {
 	ModelChanged       bool
 	IdleTimeoutChanged bool
 	BackendChanged     bool
+	InputChanged       bool
 }
 
 func (cmd *command) serviceCmd() *cobra.Command {
 	var (
 		model       string
 		idleTimeout time.Duration
+		input       string
 	)
 
 	root := &cobra.Command{
@@ -32,10 +34,12 @@ func (cmd *command) serviceCmd() *cobra.Command {
 The service preloads the selected GGUF model using the configured transcribe.cpp
 backend (SLUHACH_BACKEND or --cpu-only) and unloads it after the configured idle
 timeout. Recognitions run through the service while it is running and fall back
-to in-process recognition otherwise.`,
+to in-process recognition otherwise. The --input flag (or SLUHACH_INPUT) sets the
+default microphone input device for recognition requests.`,
 		Example: `  sluhach service start
   sluhach service --model gigaam-v3-e2e-rnnt start
   sluhach service --idle-timeout 30m restart
+  sluhach service --input "Nothing Ear (3)" start
   sluhach service --cpu-only start
   sluhach service stop`,
 		Args: cobra.NoArgs,
@@ -43,6 +47,7 @@ to in-process recognition otherwise.`,
 	}
 	root.PersistentFlags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory to preload")
 	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", defaultIdleTimeout, "unload the model after this idle period")
+	root.PersistentFlags().StringVarP(&input, "input", "i", cmd.deps.Input, "default microphone input device index or name (empty uses the default device)")
 
 	options := func() service.Options {
 		return service.Options{
@@ -50,6 +55,7 @@ to in-process recognition otherwise.`,
 			Model:       model,
 			IdleTimeout: idleTimeout,
 			Backend:     cmd.backend(),
+			Input:       input,
 		}
 	}
 
@@ -80,6 +86,7 @@ to in-process recognition otherwise.`,
 					ModelChanged:       c.Flags().Changed("model"),
 					IdleTimeoutChanged: c.Flags().Changed("idle-timeout"),
 					BackendChanged:     c.Flags().Changed("cpu-only"),
+					InputChanged:       c.Flags().Changed("input"),
 				}, c.OutOrStdout())
 			},
 		},
@@ -118,6 +125,7 @@ func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, ou
 		Model:       cfg.ModelChanged,
 		IdleTimeout: cfg.IdleTimeoutChanged,
 		Backend:     cfg.BackendChanged,
+		Input:       cfg.InputChanged,
 	})
 	if err != nil {
 		return fmt.Errorf("restart service: %w", err)
