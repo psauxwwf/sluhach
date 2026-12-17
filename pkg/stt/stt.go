@@ -1,25 +1,48 @@
-// Package stt records microphone audio and recognizes speech with Vosk.
+// Package stt records microphone audio and recognizes speech with
+// transcribe.cpp models.
 package stt
 
 import (
 	"context"
-	"encoding/binary"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"sluhach/pkg/fs"
-
-	vosk "github.com/alphacep/vosk-api/go"
-	"github.com/gordonklaus/portaudio"
+	"sluhach/pkg/transcribe"
 )
 
-// SpeechToText recognizes speech using models from a local model directory.
+const (
+	// defaultMaxDuration caps one recording so leading silence (or a stuck
+	// microphone) cannot record forever.
+	defaultMaxDuration = 5 * time.Minute
+)
+
+// transcriptionSession is the subset of *transcribe.Session used for
+// recognition; tests replace it with a fake.
+type transcriptionSession interface {
+	Transcribe(samples []float32) (string, error)
+	Free()
+}
+
+// SpeechToText recognizes speech using transcribe.cpp models from a local
+// model directory.
 type SpeechToText struct {
 	modelDir string
+
+	newCapture   func() audioCapture
+	newSession   func(*transcribe.Model) (transcriptionSession, error)
+	capabilities func(*transcribe.Model) (transcribe.Capabilities, error)
+
+	maxDuration      time.Duration
+	silenceThreshold float32
+}
+
+// recording is the audio collected during one recording session.
+type recording struct {
+	samples []float32
+	speech  bool
 }
 
 // New returns a SpeechToText that loads models from modelDir.
@@ -28,18 +51,35 @@ type SpeechToText struct {
 // sudo apt-get install portaudio19-dev
 // sudo dnf install portaudio-devel
 func New(modelDir string) *SpeechToText {
-	vosk.SetLogLevel(-1)
-	return &SpeechToText{modelDir: modelDir}
+	return &SpeechToText{
+		modelDir: modelDir,
+		newCapture: func() audioCapture {
+			return &portaudioCapture{}
+		},
+		newSession: func(model *transcribe.Model) (transcriptionSession, error) {
+			session, err := transcribe.NewSession(model)
+			if err != nil {
+				return nil, err
+			}
+			return session, nil
+		},
+		capabilities: func(model *transcribe.Model) (transcribe.Capabilities, error) {
+			return model.Capabilities()
+		},
+		maxDuration:      defaultMaxDuration,
+		silenceThreshold: defaultSilenceThreshold,
+	}
 }
 
-// LoadModel loads the Vosk model stored at path relative to the model
-// directory.
-func (s *SpeechToText) LoadModel(name string) (*vosk.VoskModel, error) {
-	path := filepath.Join(s.modelDir, name)
-	if err := fs.Exists(path); err != nil {
-		return nil, fmt.Errorf("find model %q: %w", name, err)
+// LoadModel loads the GGUF model named name from the model directory. name
+// may be a model name (directory or flat .gguf file under ModelDir) or a path
+// to a .gguf file or directory.
+func (s *SpeechToText) LoadModel(name string) (*transcribe.Model, error) {
+	path, err := resolveModelPath(s.modelDir, name)
+	if err != nil {
+		return nil, err
 	}
-	model, err := vosk.NewModel(path)
+	model, err := transcribe.LoadModel(path)
 	if err != nil {
 		return nil, fmt.Errorf("load model %q: %w", name, err)
 	}
@@ -47,102 +87,176 @@ func (s *SpeechToText) LoadModel(name string) (*vosk.VoskModel, error) {
 }
 
 // Recognize records audio from the default microphone and recognizes speech
-// with model. Recording stops after wait seconds of silence or when ctx is
-// canceled.
-func (s *SpeechToText) Recognize(ctx context.Context, model *vosk.VoskModel, wait int) (string, error) {
-	rec, err := vosk.NewRecognizer(model, 16000.0)
+// with model. Recording stops after wait seconds of silence following detected
+// speech, after the maximum recording duration, or when ctx is canceled.
+// Leading silence never triggers the silence timer. If no speech is detected
+// (or the buffer is empty), Recognize returns an empty string without invoking
+// the transcription engine.
+func (s *SpeechToText) Recognize(ctx context.Context, model *transcribe.Model, wait int) (string, error) {
+	if model == nil {
+		return "", errors.New("model is nil")
+	}
+	if wait < 0 {
+		return "", fmt.Errorf("wait must not be negative: %d", wait)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	caps, err := s.capabilities(model)
 	if err != nil {
-		return "", fmt.Errorf("create recognizer: %w", err)
+		return "", fmt.Errorf("get model capabilities: %w", err)
 	}
-	defer rec.Free()
-
-	if err := portaudio.Initialize(); err != nil {
-		return "", fmt.Errorf("initialize portaudio: %w", err)
+	rec, err := s.record(ctx, wait)
+	if err != nil {
+		return "", err
 	}
-	defer portaudio.Terminate()
+	return s.finish(ctx, model, rec, caps)
+}
 
+func (s *SpeechToText) finish(
+	ctx context.Context,
+	model *transcribe.Model,
+	rec recording,
+	caps transcribe.Capabilities,
+) (string, error) {
+	// Whisper hallucinates on silence, so skip the engine when nothing was
+	// recorded or no speech was detected.
+	if len(rec.samples) == 0 || !rec.speech {
+		return "", nil
+	}
+	return s.transcribe(ctx, model, rec.samples, caps)
+}
+
+func (s *SpeechToText) record(ctx context.Context, wait int) (recording, error) {
+	capture := s.newCapture()
+	chunks := make(chan audioChunk, captureQueueSize)
+	done := make(chan struct{})
+
+	emit := func(chunk audioChunk) {
+		select {
+		case chunks <- chunk:
+		case <-done:
+		}
+	}
+
+	if err := capture.Start(emit); err != nil {
+		close(done)
+		_ = capture.Stop()
+		return recording{}, fmt.Errorf("start audio capture: %w", err)
+	}
+
+	var stopOnce sync.Once
+	stop := func() error {
+		var err error
+		stopOnce.Do(func() {
+			close(done)
+			err = capture.Stop()
+		})
+		return err
+	}
+	defer func() { _ = stop() }()
+
+	detector := newSilenceDetector(s.silenceThreshold, time.Duration(wait)*time.Second)
+	maxSamples := samplesForDuration(s.maxDuration)
 	var (
-		mu        sync.Mutex
-		recErr    error
-		collected []string
-		lastTime  = time.Now()
+		buffer []float32
 	)
 
-	stream, err := portaudio.OpenDefaultStream(1, 0, 16000, 8000, func(in []int16) {
-		mu.Lock()
-		defer mu.Unlock()
-		if recErr != nil {
-			return
-		}
-
-		data := int16ToBytes(in)
-		if b := rec.AcceptWaveform(data); b > 0 {
-			var result map[string]any
-			if err := json.Unmarshal([]byte(rec.Result()), &result); err != nil {
-				recErr = fmt.Errorf("unmarshal result: %w", err)
-				return
-			}
-			text, ok := result["text"].(string)
-			if !ok {
-				recErr = fmt.Errorf("unexpected result format: no 'text' field")
-				return
-			}
-			if text != "" {
-				collected = append(collected, text)
-				lastTime = time.Now()
-			}
-		} else {
-			var partial map[string]any
-			if err := json.Unmarshal([]byte(rec.PartialResult()), &partial); err != nil {
-				recErr = fmt.Errorf("unmarshal partial result: %w", err)
-				return
-			}
-			text, ok := partial["partial"].(string)
-			if !ok {
-				return
-			}
-			if text != "" {
-				lastTime = time.Now()
-			}
-		}
-	})
-	if err != nil {
-		return "", fmt.Errorf("open audio stream: %w", err)
-	}
-	defer stream.Close()
-
-	if err := stream.Start(); err != nil {
-		return "", fmt.Errorf("start audio stream: %w", err)
-	}
-	defer stream.Stop()
-
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+loop:
 	for {
-		mu.Lock()
-		errNow := recErr
-		sinceLast := time.Since(lastTime)
-		mu.Unlock()
-
-		if errNow != nil {
-			return "", fmt.Errorf("recognize speech: %w", errNow)
-		}
-		if sinceLast >= time.Duration(wait)*time.Second {
-			break
-		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-ticker.C:
+			return recording{}, ctx.Err()
+		case chunk := <-chunks:
+			accepted := chunk.samples
+			limitReached := false
+			if maxSamples > 0 && len(buffer)+len(accepted) >= maxSamples {
+				remaining := max(maxSamples-len(buffer), 0)
+				if remaining < len(accepted) {
+					accepted = accepted[:remaining]
+				}
+				limitReached = true
+			}
+			if len(accepted) > 0 {
+				buffer = append(buffer, accepted...)
+				acceptedEnd := chunk.at.Add(-samplesDuration(len(chunk.samples) - len(accepted)))
+				if detector.feed(accepted, acceptedEnd) {
+					break loop
+				}
+			}
+			if limitReached {
+				break loop
+			}
 		}
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if recErr != nil {
-		return "", fmt.Errorf("recognize speech: %w", recErr)
+	if err := stop(); err != nil {
+		return recording{}, fmt.Errorf("stop audio capture: %w", err)
 	}
-	return strings.Join(collected, "\n"), nil
+	return recording{samples: buffer, speech: detector.hasSpeech}, nil
+}
+
+func (s *SpeechToText) transcribe(
+	ctx context.Context,
+	model *transcribe.Model,
+	samples []float32,
+	caps transcribe.Capabilities,
+) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	parts := splitAudio(samples, caps.MaxAudioMS)
+	session, err := s.newSession(model)
+	if err != nil {
+		return "", fmt.Errorf("create transcription session: %w", err)
+	}
+	defer session.Free()
+
+	texts := make([]string, 0, len(parts))
+	for i, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		text, err := session.Transcribe(part)
+		if err != nil {
+			return "", fmt.Errorf("transcribe audio chunk %d/%d: %w", i+1, len(parts), err)
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, " "), nil
+}
+
+// splitAudio splits samples into chunks no longer than maxAudioMS at 16 kHz.
+// maxAudioMS <= 0 means the model has no practical limit and samples is
+// returned as a single chunk. Chunks do not overlap.
+func splitAudio(samples []float32, maxAudioMS int64) [][]float32 {
+	if len(samples) == 0 {
+		return nil
+	}
+	if maxAudioMS <= 0 {
+		return [][]float32{samples}
+	}
+	maxSamples := maxAudioMS * int64(sampleRate) / 1000
+	if maxSamples <= 0 {
+		return [][]float32{samples}
+	}
+	if int64(len(samples)) <= maxSamples {
+		return [][]float32{samples}
+	}
+	chunkSize := int(maxSamples)
+	if int64(chunkSize) != maxSamples {
+		// On 32-bit platforms a huge limit still fits in int only if the
+		// audio itself fits; fall back to the whole slice.
+		return [][]float32{samples}
+	}
+	parts := make([][]float32, 0, (len(samples)+chunkSize-1)/chunkSize)
+	for start := 0; start < len(samples); start += chunkSize {
+		end := min(start+chunkSize, len(samples))
+		parts = append(parts, samples[start:end])
+	}
+	return parts
 }
 
 // Start loads the model name and recognizes speech using it.
@@ -154,12 +268,4 @@ func (s *SpeechToText) Start(ctx context.Context, name string, wait int) (string
 	defer model.Free()
 
 	return s.Recognize(ctx, model, wait)
-}
-
-func int16ToBytes(input []int16) []byte {
-	output := make([]byte, len(input)*2)
-	for i, v := range input {
-		binary.LittleEndian.PutUint16(output[i*2:], uint16(v))
-	}
-	return output
 }

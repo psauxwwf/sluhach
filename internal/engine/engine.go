@@ -8,8 +8,7 @@ import (
 	"sync"
 
 	"sluhach/pkg/stt"
-
-	vosk "github.com/alphacep/vosk-api/go"
+	"sluhach/pkg/transcribe"
 )
 
 // Engine owns the currently loaded model and serializes access to it.
@@ -18,7 +17,7 @@ type Engine struct {
 
 	mu    sync.RWMutex
 	name  string
-	model *vosk.VoskModel
+	model *transcribe.Model
 }
 
 // New returns an engine that loads models from modelDir.

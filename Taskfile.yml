@@ -26,9 +26,8 @@ vars:
   TRANSCRIBE_PREFIX: "{{.TRANSCRIBE_BUILD}}/install"
   TRANSCRIBE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe.cpp-{{.TRANSCRIBE_VERSION}}.tar.gz"
   TRANSCRIBE_NATIVE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
-  # TODO: remove the root-directory include/lib/rpath flags after the Vosk migration.
-  CGO_CFLAGS: "-I{{.ROOT_DIR}} -I{{.TRANSCRIBE_INCLUDE}}"
-  CGO_LDFLAGS: "-L{{.ROOT_DIR}} -L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -Wl,-rpath,{{.TRANSCRIBE_LIB}} -Wl,-rpath,{{.ROOT_DIR}} -ltranscribe -l:libstdc++.so.6"
+  CGO_CFLAGS: "-I{{.TRANSCRIBE_INCLUDE}}"
+  CGO_LDFLAGS: "-L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -Wl,-rpath,{{.TRANSCRIBE_LIB}} -ltranscribe -l:libstdc++.so.6"
 
 tasks:
   setup:
@@ -136,12 +135,3 @@ tasks:
       - curl -fsSL "{{.NATIVE_URL}}" -o "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
       - tar -xzf "{{.TRANSCRIBE_NATIVE_ARCHIVE}}" -C "{{.TRANSCRIBE_LIB}}" --strip-components=1 --wildcards '*/lib*.so'
       - rm -f "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
-
-  vosk.model:
-    desc: Download Vosk models
-    # https://alphacephei.com/vosk/models
-    cmds:
-      - wget https://alphacephei.com/vosk/models/vosk-model-ru-0.42.zip
-      - wget https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
-      - unzip vosk-model-ru-0.42.zip || true
-      - unzip vosk-model-small-ru-0.22.zip || true

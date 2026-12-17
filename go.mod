@@ -6,7 +6,6 @@ require (
 	charm.land/fang/v2 v2.1.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/PuerkitoBio/goquery v1.11.0
-	github.com/alphacep/vosk-api/go v0.3.50
 	github.com/atotto/clipboard v0.1.4
 	github.com/gen2brain/beeep v0.11.2
 	github.com/gordonklaus/portaudio v0.0.0-20250206071425-98a94950218b
