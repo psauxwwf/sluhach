@@ -314,7 +314,7 @@ still attempts to record from the selected device without switching profiles.
 During recording, `sluhach` prints a message indicating that it is listening
 and waiting for silence to stop. Running `sluhach recognize` again while
 recording is active stops capture immediately and transcribes the audio
-captured so far; the second invocation prints `⏹️ stopping recording` and exits,
+captured so far; the second invocation prints `stopping recording` and exits,
 while the first one handles the result. When recognition finishes, you will see
 the recognized text in the terminal and, unless `--no-paste` is used, a message
 confirming that the text was copied to the clipboard.

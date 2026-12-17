@@ -433,9 +433,9 @@ func copyHash(ctx context.Context, dst io.Writer, src io.Reader, total int64, pr
 				var err error
 				if total > 0 {
 					percent := float64(downloaded) * 100 / float64(total)
-					_, err = fmt.Fprintf(progress, "\r⬇️ downloaded: %.1f%% (%d / %d bytes)", percent, downloaded, total)
+					_, err = fmt.Fprintf(progress, "\rdownloaded: %.1f%% (%d / %d bytes)", percent, downloaded, total)
 				} else {
-					_, err = fmt.Fprintf(progress, "\r⬇️ downloaded: %d bytes", downloaded)
+					_, err = fmt.Fprintf(progress, "\rdownloaded: %d bytes", downloaded)
 				}
 				if err != nil {
 					return "", 0, fmt.Errorf("write progress: %w", err)

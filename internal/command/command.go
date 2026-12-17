@@ -24,9 +24,9 @@ import (
 const (
 	defaultModel = models.DefaultModel
 
-	recordStopped = "⏹️ stopping recording"
-	copiedToClip  = "📋 text copied to clipboard"
-	listen        = "🎤 listening"
+	recordStopped = "stopping recording"
+	copiedToClip  = "text copied to clipboard"
+	listen        = "listening"
 
 	defaultIdleTimeout = 30 * time.Minute
 )
