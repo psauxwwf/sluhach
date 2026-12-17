@@ -29,7 +29,7 @@ func TestRootCmdHelp(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	for _, want := range []string{"sluhach", "reco", "model", "service"} {
+	for _, want := range []string{"sluhach", "reco", "models", "service"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("help missing %q:\n%s", want, out.String())
 		}

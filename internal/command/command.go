@@ -144,15 +144,15 @@ Main commands:
   sluhach reco
       Record from microphone and recognize speech.
 
-  sluhach model ...
+  sluhach models ...
       Manage GGUF speech recognition models (list, load, remove, avail).
 
   sluhach service ...
       Manage the background warm-model service.`,
 		Example: `  sluhach reco
   sluhach reco -m gigaam-v3-e2e-rnnt
-  sluhach model load whisper-small
-  sluhach model avail
+  sluhach models load whisper-small
+  sluhach models avail
   sluhach service start`,
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, _ []string) error { return c.Help() },
@@ -162,7 +162,7 @@ Main commands:
 	}
 	root.PersistentFlags().BoolVar(&cmd.cpuOnly, "cpu-only", false, "force the CPU backend (overrides SLUHACH_BACKEND)")
 	root.AddCommand(cmd.recoCmd())
-	root.AddCommand(cmd.modelCmd())
+	root.AddCommand(cmd.modelsCmd())
 	root.AddCommand(cmd.serviceCmd())
 	return root
 }
@@ -292,34 +292,34 @@ func (cmd *command) runReco(ctx context.Context, cfg recoConfig, output io.Write
 	return nil
 }
 
-func (cmd *command) modelCmd() *cobra.Command {
-	model := &cobra.Command{
-		Use:     "model (alias:m)",
+func (cmd *command) modelsCmd() *cobra.Command {
+	models := &cobra.Command{
+		Use:     "models (alias:m)",
 		Aliases: []string{"m"},
 		Short:   "Manage models",
 		Long: `Manage GGUF speech recognition models for transcribe.cpp.
 
-  sluhach model list
+  sluhach models list
       Show installed catalog and custom models in the local models directory.
 
-  sluhach model load [name]
+  sluhach models load [name]
       Download a catalog GGUF model from Hugging Face (with mirror fallback and
       SHA-256 verification) into the models directory.
 
-  sluhach model remove [name]
+  sluhach models remove [name]
       Remove a locally installed model from the models directory.
 
-  sluhach model avail
+  sluhach models avail
       Show the built-in offline catalog of models available for download.`,
-		Example: `  sluhach model list
-  sluhach model load whisper-small
-  sluhach model remove whisper-small
-  sluhach model avail`,
+		Example: `  sluhach models list
+  sluhach models load whisper-small
+  sluhach models remove whisper-small
+  sluhach models avail`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 
-	model.AddCommand([]*cobra.Command{
+	models.AddCommand([]*cobra.Command{
 		{
 			Use:   "list",
 			Short: "List installed models",
@@ -328,7 +328,7 @@ func (cmd *command) modelCmd() *cobra.Command {
 This command inspects the models directory and prints installed catalog models
 and custom GGUF models. Supported layouts are <model-dir>/<name>/<file>.gguf
 and flat <model-dir>/<file>.gguf.`,
-			Example: "  sluhach model list",
+			Example: "  sluhach models list",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
 				return cmd.runList(c.Context(), c.OutOrStdout())
@@ -345,8 +345,8 @@ verified against the pinned SHA-256 checksum and installed as
 present. If the model is already installed with a valid checksum, the command
 succeeds without downloading again.`,
 			Args: cobra.ExactArgs(1),
-			Example: `  sluhach model load whisper-small
-  sluhach model load gigaam-v3-e2e-rnnt`,
+			Example: `  sluhach models load whisper-small
+  sluhach models load gigaam-v3-e2e-rnnt`,
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runLoad(c.Context(), args[0], c.OutOrStdout())
 			},
@@ -358,7 +358,7 @@ succeeds without downloading again.`,
 
 This does not affect any remote resources, only local files are deleted.`,
 			Args:    cobra.ExactArgs(1),
-			Example: "  sluhach model remove whisper-small",
+			Example: "  sluhach models remove whisper-small",
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runRemove(c.Context(), args[0])
 			},
@@ -370,14 +370,14 @@ This does not affect any remote resources, only local files are deleted.`,
 
 The catalog is embedded in sluhach and requires no network access. It includes
 language, name, size and a short description for each GGUF model.`,
-			Example: "  sluhach model avail",
+			Example: "  sluhach models avail",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
 				return cmd.runAvail(c.Context(), c.OutOrStdout())
 			},
 		},
 	}...)
-	return model
+	return models
 }
 
 func (cmd *command) runLoad(ctx context.Context, name string, output io.Writer) error {

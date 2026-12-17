@@ -184,7 +184,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"sluhach", "reco", "model", "service", "--cpu-only", "transcribe.cpp"},
+			want: []string{"sluhach", "reco", "models", "service", "--cpu-only", "transcribe.cpp"},
 		},
 		{
 			name: "reco",
@@ -192,18 +192,18 @@ func TestHelp(t *testing.T) {
 			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", models.DefaultModel},
 		},
 		{
-			name: "model",
-			args: []string{"model", "--help"},
+			name: "models",
+			args: []string{"models", "--help"},
 			want: []string{"list", "load", "remove", "avail", "GGUF"},
 		},
 		{
 			name: "model list",
-			args: []string{"model", "list", "--help"},
+			args: []string{"models", "list", "--help"},
 			want: []string{"List models that are already downloaded"},
 		},
 		{
 			name: "model load",
-			args: []string{"model", "load", "--help"},
+			args: []string{"models", "load", "--help"},
 			want: []string{"load", "[name]", "SHA-256"},
 		},
 		{
@@ -236,11 +236,11 @@ func TestHelpHasNoVosk(t *testing.T) {
 	commands := [][]string{
 		{"--help"},
 		{"reco", "--help"},
-		{"model", "--help"},
-		{"model", "list", "--help"},
-		{"model", "load", "--help"},
-		{"model", "remove", "--help"},
-		{"model", "avail", "--help"},
+		{"models", "--help"},
+		{"models", "list", "--help"},
+		{"models", "load", "--help"},
+		{"models", "remove", "--help"},
+		{"models", "avail", "--help"},
 		{"service", "--help"},
 		{"service", "start", "--help"},
 	}
@@ -261,7 +261,7 @@ func TestUnknownFlag(t *testing.T) {
 	tests := [][]string{
 		{"--nope"},
 		{"reco", "--nope"},
-		{"model", "load", "--nope"},
+		{"models", "load", "--nope"},
 		{"service", "--nope"},
 	}
 	td := newTestDeps(t)
@@ -278,9 +278,9 @@ func TestExtraArgument(t *testing.T) {
 	tests := [][]string{
 		{"extra"},
 		{"reco", "extra"},
-		{"model", "extra"},
-		{"model", "list", "extra"},
-		{"model", "avail", "extra"},
+		{"models", "extra"},
+		{"models", "list", "extra"},
+		{"models", "avail", "extra"},
 		{"service", "extra"},
 		{"service", "start", "extra"},
 		{"service", "stop", "extra"},
@@ -509,7 +509,7 @@ func TestModelCommands(t *testing.T) {
 	t.Run("list", func(t *testing.T) {
 		td := newTestDeps(t)
 		td.models.list = []models.Model{{Name: "model-a", Path: "/models/model-a"}}
-		out, err := execute(t, td.deps, "model", "list")
+		out, err := execute(t, td.deps, "models", "list")
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
@@ -523,7 +523,7 @@ func TestModelCommands(t *testing.T) {
 	t.Run("avail", func(t *testing.T) {
 		td := newTestDeps(t)
 		td.models.avail = []models.Model{{Lang: "en", Name: "model-a", Size: "40M", Desc: "desc"}}
-		out, err := execute(t, td.deps, "model", "avail")
+		out, err := execute(t, td.deps, "models", "avail")
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
@@ -536,7 +536,7 @@ func TestModelCommands(t *testing.T) {
 
 	t.Run("load", func(t *testing.T) {
 		td := newTestDeps(t)
-		out, err := execute(t, td.deps, "model", "load", "model-a")
+		out, err := execute(t, td.deps, "models", "load", "model-a")
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
@@ -550,7 +550,7 @@ func TestModelCommands(t *testing.T) {
 
 	t.Run("remove", func(t *testing.T) {
 		td := newTestDeps(t)
-		if _, err := execute(t, td.deps, "model", "remove", "model-a"); err != nil {
+		if _, err := execute(t, td.deps, "models", "remove", "model-a"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
 		if td.models.removed != "model-a" {
@@ -568,10 +568,10 @@ func TestModelCommands(t *testing.T) {
 			args []string
 			want string
 		}{
-			{[]string{"model", "list"}, "list failed"},
-			{[]string{"model", "avail"}, "avail failed"},
-			{[]string{"model", "load", "m"}, "load failed"},
-			{[]string{"model", "remove", "m"}, "remove failed"},
+			{[]string{"models", "list"}, "list failed"},
+			{[]string{"models", "avail"}, "avail failed"},
+			{[]string{"models", "load", "m"}, "load failed"},
+			{[]string{"models", "remove", "m"}, "remove failed"},
 		}
 		for _, c := range cases {
 			_, err := execute(t, td.deps, c.args...)

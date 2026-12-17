@@ -95,7 +95,7 @@ are loaded from the same directory through the `$ORIGIN` RUNPATH, with no
 mkdir -p ~/opt/sluhach
 tar -xzf bin/sluhach-<version>-linux-amd64.tar.gz -C ~/opt/sluhach
 ~/opt/sluhach/sluhach --version
-~/opt/sluhach/sluhach model avail
+~/opt/sluhach/sluhach models avail
 ```
 
 Installing the archive to `/usr/local/bin` or another directory works the same
@@ -149,7 +149,7 @@ sluhach --help
 The main functionality is exposed via three top‑level commands:
 
 - `sluhach reco` – record from the microphone and recognize speech
-- `sluhach model` – manage GGUF speech recognition models
+- `sluhach models` – manage GGUF speech recognition models
 - `sluhach service` – manage the background warm-model service
 
 ---
@@ -279,19 +279,19 @@ fails and the runtime directory is cleaned up.
 
 ---
 
-## `model` – manage speech recognition models
+## `models` – manage speech recognition models
 
-The `model` command groups subcommands for working with GGUF models.
+The `models` command groups subcommands for working with GGUF models.
 
 Aliases:
 
-- `sluhach model`
+- `sluhach models`
 - `sluhach m`
 
 Run without subcommands to see help:
 
 ```bash
-sluhach model --help
+sluhach models --help
 ```
 
 Models are installed under `~/.local/share/sluhach/<id>/<filename>.gguf` by
@@ -299,13 +299,13 @@ default. Custom models can also be placed manually either as
 `<model-dir>/<name>/<file>.gguf` or as a flat `<model-dir>/<file>.gguf` file,
 and can be selected with `reco -m`.
 
-### `model avail` – list models available for download
+### `models avail` – list models available for download
 
 Show models available in the built‑in offline catalog. The catalog is embedded
 in the binary and requires no network access.
 
 ```bash
-sluhach model avail
+sluhach models avail
 ```
 
 It includes five GGUF models:
@@ -324,19 +324,19 @@ The output is a table with:
 - `Size` – approximate size of the model
 - `Desc` – short description
 
-Use the `Name` from this list with `sluhach model load` to download a
+Use the `Name` from this list with `sluhach models load` to download a
 particular model.
 
-### `model load` – download a model
+### `models load` – download a model
 
 Download a catalog GGUF model by name into the local models directory.
 
 ```bash
-sluhach model load [name]
+sluhach models load [name]
 
 # Examples
-sluhach model load whisper-small
-sluhach model load gigaam-v3-e2e-rnnt
+sluhach models load whisper-small
+sluhach models load gigaam-v3-e2e-rnnt
 ```
 
 Notes:
@@ -351,28 +351,28 @@ Notes:
 - The command is idempotent: if the model is already installed with a valid
   checksum, it succeeds without downloading again.
 - If an installed file has a mismatched checksum, the command fails with a hint
-  to run `sluhach model remove <name>` and retry.
+  to run `sluhach models remove <name>` and retry.
 
-### `model remove` – remove a model
+### `models remove` – remove a model
 
 Remove a previously downloaded or locally placed model from the local models
 directory.
 
 ```bash
-sluhach model remove [name]
+sluhach models remove [name]
 
 # Example
-sluhach model remove whisper-small
+sluhach models remove whisper-small
 ```
 
 Only local files are deleted; no remote resources are affected.
 
-### `model list` – list installed models
+### `models list` – list installed models
 
 Show models that are already downloaded or placed locally.
 
 ```bash
-sluhach model list
+sluhach models list
 ```
 
 This inspects the local models directory and prints a table with:
