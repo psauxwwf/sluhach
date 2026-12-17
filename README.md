@@ -25,21 +25,39 @@ in memory.
 Build requirements (Fedora example):
 
 ```bash
-sudo dnf install golang gcc pkgconf-pkg-config portaudio-devel wget unzip binutils
+sudo dnf install golang gcc gcc-c++ cmake pkgconf-pkg-config portaudio-devel \
+    vulkan-loader-devel vulkan-headers spirv-headers-devel glslc vulkan-tools \
+    wget unzip curl binutils
 ```
 
-Versions are pinned where possible: Go 1.26 is used in `go.mod` and
-`Dockerfile.build` (the local toolchain may be newer).
+`vulkan-tools` is optional and only useful for checking the Vulkan setup;
+transcribe.cpp still runs on its CPU backend when Vulkan is unavailable.
 
-The Vosk header and shared library (`vosk_api.h`, `libvosk.so`) are not tracked
-in Git. Download them before building:
+Versions are pinned where possible: transcribe.cpp `0.6.0`, Go 1.26 in `go.mod`
+(the local toolchain may be newer). The public
+transcribe.cpp headers are committed under `third_party/transcribe/include`;
+sources, build output and shared libraries live in ignored
+`third_party/transcribe/{src,build,lib}`.
+
+Fetch the transcribe.cpp shared libraries (`libtranscribe.so` and all
+`libggml*.so` backend modules) before building Go code:
 
 ```bash
-task vosk.api
+task transcribe:native  # download the official Linux x86_64 cpu-vulkan build
+task transcribe:lib     # or build from source with CMake (TRANSCRIBE_VULKAN=ON/OFF)
 ```
 
-`vosk_api.h` and `libvosk.so` are covered by `.gitignore`. If only the model
-files are needed, `task vosk.model` downloads the default models.
+Both tasks are idempotent and skip downloading or rebuilding when
+`third_party/transcribe/lib/libtranscribe.so` already exists. `task build`
+depends on `transcribe:native`, so no C++ compiler or CMake is required for a
+local build. Set `task transcribe:lib TRANSCRIBE_VULKAN=OFF` for a CPU-only
+CMake build.
+
+The Vosk header and shared library (`vosk_api.h`, `libvosk.so`) are not tracked
+in Git and are temporarily still expected in the repository root for local
+builds until the migration to transcribe.cpp is complete. Both files are covered
+by `.gitignore`. If only the model files are needed, `task vosk.model`
+downloads the default models.
 
 If `portaudio` is not registered in the system pkg-config path, point
 `PKG_CONFIG_PATH` at its `.pc` file when running `go` or `task` commands.
@@ -51,21 +69,24 @@ All build and check commands are Taskfile tasks:
 ```bash
 task check   # go vet, go fmt, go fix
 task test    # task check + go test + go test -race
-task build   # task setup, task check, build ./bin/sluhach
-task release # build the release archive in Docker
+task build   # task setup, task check, transcribe:native, build ./bin/sluhach
 ```
 
 `task build` produces `./bin/sluhach`. The binary links dynamically against
-`libvosk.so` and `libportaudio.so`; `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler
-and linker at the repository root, and `release` packages `libvosk.so` next to
-the binary.
+`libtranscribe.so`, `libggml*.so`, `libportaudio.so` and, until the migration is
+complete, `libvosk.so`. `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler and linker
+at `third_party/transcribe/include` and `third_party/transcribe/lib` (and
+temporarily at the repository root for Vosk); the binary's RUNPATH includes
+`$ORIGIN` and `third_party/transcribe/lib`, so it also finds libraries placed
+next to it.
 
 ## Install
 
 ```bash
-tar -xf sluhach-amd64-gnu.tar.gz
-sudo mv libvosk.so /usr/lib/
-sudo mv sluhach /usr/local/bin
+task build
+sudo install -Dm755 bin/sluhach /usr/local/bin/sluhach
+sudo cp -a third_party/transcribe/lib/lib*.so* /usr/local/lib/
+sudo cp -a libvosk.so /usr/lib/
 sudo ldconfig
 ```
 
@@ -287,15 +308,17 @@ particular model.
 ## Deviations from AGENTS.md
 
 - **CGO is required (`CGO_ENABLED=1`)**, so the binary is not fully static:
-  it uses cgo for `portaudio` and `libvosk` (and will use `libtranscribe` after
-  the migration). `LDFLAGS` therefore does not include `-extldflags '-static'`;
-  `-tags netgo`, `-trimpath`, `-w`, `-s`, `-buildid=` and the `GCFLAGS` from the
-  template are kept.
+  it uses cgo for `portaudio`, `libtranscribe.so` and temporarily `libvosk.so`.
+  `LDFLAGS` therefore does not include `-extldflags '-static'`; `-tags netgo`,
+  `-trimpath`, `-w`, `-s`, `-buildid=` and the `GCFLAGS` from the template are
+  kept.
 - **`internal/sluhach` is the wiring package**: it assembles configuration,
   engine, model manager, background service and the CLI command tree. Business
   logic lives in `internal/*` and `pkg/*`.
-- **Taskfile `vosk.api`** remains until the migration to `transcribe.cpp` is
-  complete.
+- **Temporary Vosk wiring** until the migration is complete: `Taskfile.yml`
+  keeps repository-root `-I`/`-L`/rpath flags for `vosk_api.h`/`libvosk.so`.
+  The CGO link line uses `-l:libstdc++.so.6` instead of `-lstdc++` so local
+  builds work with the runtime package alone.
 
 ## Notes
 

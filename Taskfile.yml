@@ -15,6 +15,20 @@ vars:
   LDFLAGS: "-w -s -buildid="
   GCFLAGS: "all=-dwarf=false -l"
   VERSION_LDFLAGS: "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}"
+  TRANSCRIBE_VERSION: "0.6.0"
+  TRANSCRIBE_VULKAN: "ON"
+  THIRD_PARTY: "{{.ROOT_DIR}}/third_party"
+  TRANSCRIBE_DIR: "{{.THIRD_PARTY}}/transcribe"
+  TRANSCRIBE_INCLUDE: "{{.TRANSCRIBE_DIR}}/include"
+  TRANSCRIBE_LIB: "{{.TRANSCRIBE_DIR}}/lib"
+  TRANSCRIBE_SRC: "{{.TRANSCRIBE_DIR}}/src"
+  TRANSCRIBE_BUILD: "{{.TRANSCRIBE_DIR}}/build"
+  TRANSCRIBE_PREFIX: "{{.TRANSCRIBE_BUILD}}/install"
+  TRANSCRIBE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe.cpp-{{.TRANSCRIBE_VERSION}}.tar.gz"
+  TRANSCRIBE_NATIVE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
+  # TODO: remove the root-directory include/lib/rpath flags after the Vosk migration.
+  CGO_CFLAGS: "-I{{.ROOT_DIR}} -I{{.TRANSCRIBE_INCLUDE}}"
+  CGO_LDFLAGS: "-L{{.ROOT_DIR}} -L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -Wl,-rpath,{{.TRANSCRIBE_LIB}} -Wl,-rpath,{{.ROOT_DIR}} -ltranscribe -l:libstdc++.so.6"
 
 tasks:
   setup:
@@ -29,8 +43,9 @@ tasks:
     dir: "{{.ROOT_DIR}}"
     env:
       CGO_ENABLED: "1"
-      CGO_CFLAGS: "-I{{.ROOT_DIR}}"
-      CGO_LDFLAGS: "-L{{.ROOT_DIR}} -Wl,-rpath,{{.ROOT_DIR}}"
+      CGO_CFLAGS: "{{.CGO_CFLAGS}}"
+      CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
+    deps: [transcribe:native]
     cmds:
       - "{{.GOBIN}} vet {{.GO_PACKAGES}}"
       - "{{.GOBIN}} fmt {{.GO_PACKAGES}}"
@@ -41,8 +56,8 @@ tasks:
     dir: "{{.ROOT_DIR}}"
     env:
       CGO_ENABLED: "1"
-      CGO_CFLAGS: "-I{{.ROOT_DIR}}"
-      CGO_LDFLAGS: "-L{{.ROOT_DIR}} -Wl,-rpath,{{.ROOT_DIR}}"
+      CGO_CFLAGS: "{{.CGO_CFLAGS}}"
+      CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
     deps: [check]
     cmds:
       - "{{.GOBIN}} test {{.GO_PACKAGES}}"
@@ -55,9 +70,9 @@ tasks:
       CGO_ENABLED: "1"
       GOARCH: amd64
       GOOS: linux
-      CGO_CFLAGS: "-I{{.ROOT_DIR}}"
-      CGO_LDFLAGS: "-L{{.ROOT_DIR}} -Wl,-rpath,{{.ROOT_DIR}}"
-    deps: [setup, check]
+      CGO_CFLAGS: "{{.CGO_CFLAGS}}"
+      CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
+    deps: [setup, check, transcribe:native]
     cmds:
       - >
         {{.GOBIN}} build
@@ -70,30 +85,57 @@ tasks:
       - strip {{.APP_BIN}}
       - objcopy --strip-unneeded {{.APP_BIN}}
 
-  release:
-    desc: Build the release archive in Docker
-    deps: [setup]
+  transcribe:source:
+    desc: Download and extract transcribe.cpp source
+    vars:
+      SOURCE_URL: "https://github.com/handy-computer/transcribe.cpp/archive/refs/tags/v{{.TRANSCRIBE_VERSION}}.tar.gz"
+    status:
+      - test -f "{{.TRANSCRIBE_SRC}}/CMakeLists.txt"
     cmds:
-      - docker compose -f docker-compose.build.yaml up --build --force-recreate
+      - mkdir -p "{{.TRANSCRIBE_SRC}}"
+      - curl -fsSL "{{.SOURCE_URL}}" -o "{{.TRANSCRIBE_ARCHIVE}}"
+      - tar -xzf "{{.TRANSCRIBE_ARCHIVE}}" -C "{{.TRANSCRIBE_SRC}}" --strip-components=1
+      - rm -f "{{.TRANSCRIBE_ARCHIVE}}"
 
-  .build:
-    desc: Build the release archive inside the Docker image
+  transcribe:lib:
+    desc: Build libtranscribe and ggml backends from source with CMake
+    deps: [transcribe:source]
+    preconditions:
+      - sh: command -v cmake
+        msg: Install CMake (for example, sudo dnf install cmake) to build transcribe.cpp
+      - sh: command -v g++
+        msg: Install a C++ compiler (for example, sudo dnf install gcc-c++) to build transcribe.cpp
+    status:
+      - test -f "{{.TRANSCRIBE_LIB}}/libtranscribe.so"
     cmds:
-      - rm -f /build/bin/*
-      - task vosk.api
-      - task build
-      - patchelf --set-rpath '.:$ORIGIN' {{.APP_BIN}}
-      - cp {{.APP_BIN}} . && tar -cvzf {{.APP}}-amd64-gnu.tar.gz ./{{.APP}} ./libvosk.so
-      - mv {{.APP}}-amd64-gnu.tar.gz {{.APP_BIN}}* /build/bin
+      - >
+        cmake -S "{{.TRANSCRIBE_SRC}}" -B "{{.TRANSCRIBE_BUILD}}"
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX="{{.TRANSCRIBE_PREFIX}}"
+        -DTRANSCRIBE_BUILD_SHARED=ON
+        -DTRANSCRIBE_BUILD_TESTS=OFF
+        -DTRANSCRIBE_BUILD_EXAMPLES=OFF
+        -DTRANSCRIBE_BUILD_TOOLS=OFF
+        -DTRANSCRIBE_GGML_BACKEND_DL=ON
+        -DTRANSCRIBE_USE_OPENMP=OFF
+        -DTRANSCRIBE_VULKAN={{.TRANSCRIBE_VULKAN}}
+      - cmake --build "{{.TRANSCRIBE_BUILD}}" --parallel
+      - cmake --install "{{.TRANSCRIBE_BUILD}}"
+      - mkdir -p "{{.TRANSCRIBE_LIB}}"
+      - rm -f "{{.TRANSCRIBE_LIB}}"/libtranscribe.so* "{{.TRANSCRIBE_LIB}}"/libggml*.so*
+      - cp -a "{{.TRANSCRIBE_PREFIX}}/lib/libtranscribe.so"* "{{.TRANSCRIBE_PREFIX}}/lib/libggml"*.so* "{{.TRANSCRIBE_LIB}}/"
 
-  vosk.api:
-    desc: Download Vosk headers and library from GitHub
+  transcribe:native:
+    desc: Download prebuilt transcribe.cpp libraries
+    vars:
+      NATIVE_URL: "https://github.com/handy-computer/transcribe.cpp/releases/download/v{{.TRANSCRIBE_VERSION}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
+    status:
+      - test -f "{{.TRANSCRIBE_LIB}}/libtranscribe.so"
     cmds:
-      - wget https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip
-      - unzip vosk-linux-x86_64-0.3.45.zip
-      - mv vosk-linux-x86_64-0.3.45/vosk_api.h .
-      - mv vosk-linux-x86_64-0.3.45/libvosk.so .
-      - rm -rf vosk-linux-x86_64-0.3.45.zip vosk-linux-x86_64-0.3.45/
+      - mkdir -p "{{.TRANSCRIBE_LIB}}"
+      - curl -fsSL "{{.NATIVE_URL}}" -o "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
+      - tar -xzf "{{.TRANSCRIBE_NATIVE_ARCHIVE}}" -C "{{.TRANSCRIBE_LIB}}" --strip-components=1 --wildcards '*/lib*.so'
+      - rm -f "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
 
   vosk.model:
     desc: Download Vosk models

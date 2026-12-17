@@ -6,5 +6,9 @@ vosk-model-small-ru-0.22.zip
 .aider*
 bin/sluhach
 bin/sluhach-amd64-gnu.tar.gz
+/third_party/transcribe/src/
+/third_party/transcribe/lib/
+/third_party/transcribe/build/
+/third_party/transcribe/*.tar.gz
 
 /.env
