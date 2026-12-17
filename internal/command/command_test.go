@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,6 +91,10 @@ type fakeService struct {
 	infoErr          error
 	recognizeText    string
 	recognizeErr     error
+	recognizeBlock   bool
+	recognizeStarted chan struct{}
+	stopCh           chan struct{}
+	stopRecordingFn  func() (bool, error)
 	recognizeModel   string
 	recognizeWait    int
 	recognizeInput   string
@@ -119,10 +124,19 @@ func (f *fakeService) Recognize(_ context.Context, model string, wait int, input
 	f.recognizeModel = model
 	f.recognizeWait = wait
 	f.recognizeInput = input
+	if f.recognizeBlock {
+		if f.recognizeStarted != nil {
+			close(f.recognizeStarted)
+		}
+		<-f.stopCh
+	}
 	return f.recognizeText, f.recognizeErr
 }
 
 func (f *fakeService) StopRecording(context.Context) (bool, error) {
+	if f.stopRecordingFn != nil {
+		return f.stopRecordingFn()
+	}
 	return f.stopRecording, f.stopRecordingErr
 }
 
@@ -228,7 +242,7 @@ func TestHelp(t *testing.T) {
 		{
 			name: "recognize",
 			args: []string{"recognize", "--help"},
-			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", models.DefaultModel},
+			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "Ctrl+C", models.DefaultModel},
 		},
 		{
 			name: "models",
@@ -637,6 +651,113 @@ func TestRecognizeFallsBackWhenServiceStops(t *testing.T) {
 	}
 	if !strings.Contains(out, "fallback") {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestRecognizeCtrlCStopsAndTranscribes(t *testing.T) {
+	td := newTestDeps(t)
+	td.rec.block = true
+	td.rec.stopText = "dictated text"
+	td.rec.calledCh = make(chan struct{}, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		out string
+		err error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		out, err := executeContext(ctx, td.deps, "recognize")
+		resultCh <- result{out, err}
+	}()
+
+	select {
+	case <-td.rec.calledCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recognize did not start")
+	}
+	cancel()
+
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			t.Fatalf("recognize after Ctrl+C: %v", res.err)
+		}
+		if !strings.Contains(res.out, "dictated text") {
+			t.Fatalf("output = %q, want recognized text", res.out)
+		}
+		if len(td.copied) != 1 || td.copied[0] != "dictated text" {
+			t.Fatalf("copied = %v, want dictated text", td.copied)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("recognize did not finish after Ctrl+C")
+	}
+	if td.restored != 1 {
+		t.Fatalf("restored = %d, want 1", td.restored)
+	}
+}
+
+func TestRecognizeCtrlCStopsServiceAndTranscribes(t *testing.T) {
+	td := newTestDeps(t)
+	td.svc.infoErr = nil
+	td.svc.recognizeText = "dictated via service"
+	td.svc.recognizeBlock = true
+	started := make(chan struct{})
+	stopCh := make(chan struct{})
+	td.svc.recognizeStarted = started
+	td.svc.stopCh = stopCh
+	var stopOnce sync.Once
+	var activeStopCalls int
+	td.svc.stopRecordingFn = func() (bool, error) {
+		select {
+		case <-started:
+		default:
+			return false, nil
+		}
+		activeStopCalls++
+		if activeStopCalls < 2 {
+			return false, nil
+		}
+		stopOnce.Do(func() { close(stopCh) })
+		return true, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		out string
+		err error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		out, err := executeContext(ctx, td.deps, "recognize")
+		resultCh <- result{out, err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("service recognize did not start")
+	}
+	cancel()
+
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			t.Fatalf("recognize after Ctrl+C: %v", res.err)
+		}
+		if !strings.Contains(res.out, "dictated via service") {
+			t.Fatalf("output = %q, want recognized text", res.out)
+		}
+		if len(td.copied) != 1 || td.copied[0] != "dictated via service" {
+			t.Fatalf("copied = %v, want dictated via service", td.copied)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("service recognize did not finish after Ctrl+C")
+	}
+	if td.restored != 1 {
+		t.Fatalf("restored = %d, want 1", td.restored)
 	}
 }
 

@@ -29,6 +29,8 @@ const (
 	listen        = "listening"
 
 	defaultIdleTimeout = 30 * time.Minute
+
+	serviceStopRetryInterval = 25 * time.Millisecond
 )
 
 // Recognizer records audio and recognizes speech with the selected model.
@@ -216,7 +218,8 @@ built-in laptop mic) keeps A2DP stereo playback intact.
 
 Run "sluhach recognize" again while it is recording to stop recording early
 and recognize the audio captured so far. This also works with a keyboard
-shortcut bound to the command.
+shortcut bound to the command. Pressing Ctrl+C while recording also stops
+capture and recognizes the audio captured so far before exiting.
 
 The -m flag accepts a model name from the catalog (for example
 parakeet-tdt-0.6b-v3, whisper-small, gigaam-v3-e2e-rnnt) or a path to a
@@ -278,6 +281,9 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	if cfg.Wait < 0 {
 		return fmt.Errorf("wait must not be negative: %d", cfg.Wait)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	useService := false
 	var serviceOptions service.Options
@@ -294,6 +300,16 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		input = serviceOptions.Input
 	}
 
+	// Recording and transcription outlive cancellation of the command context
+	// so Ctrl+C can stop capture gracefully and still return the recognized
+	// text. runCtx is canceled with stt.ErrStopRequested when local capture must
+	// stop; the service request keeps runCtx alive while StopRecording asks the
+	// daemon to finish capture.
+	runCtx, cancelRun := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer cancelRun(context.Canceled)
+	prepareCtx := context.WithoutCancel(ctx)
+	recordCtx := runCtx
+
 	var session *recordctl.Session
 	defer func() {
 		if session == nil {
@@ -304,7 +320,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		}
 	}()
 	startLocal := func() (bool, error) {
-		s, stopped, beginErr := recordctl.Begin(ctx, cmd.deps.ControlRoot)
+		s, stopped, beginErr := recordctl.Begin(runCtx, cmd.deps.ControlRoot)
 		if beginErr != nil {
 			return false, fmt.Errorf("coordinate recording: %w", beginErr)
 		}
@@ -312,7 +328,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 			return true, nil
 		}
 		session = s
-		ctx = s.Context()
+		recordCtx = s.Context()
 		return false, nil
 	}
 
@@ -350,9 +366,13 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		if cfg.ModelChanged {
 			requested = cfg.Model
 		}
-		out, err = cmd.recognizePrepared(ctx, input, func() (string, error) {
-			return cmd.deps.Service.Recognize(ctx, requested, cfg.Wait, input)
+		recognizeDone := make(chan struct{})
+		waitStop := cmd.watchServiceStop(ctx, recognizeDone)
+		out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
+			return cmd.deps.Service.Recognize(runCtx, requested, cfg.Wait, input)
 		})
+		close(recognizeDone)
+		waitStop()
 		if errors.Is(err, service.ErrNotRunning) {
 			useService = false
 		} else if err != nil {
@@ -372,9 +392,13 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 				return cmd.writeRecordingStopped(output)
 			}
 		}
-		out, err = cmd.recognizePrepared(ctx, input, func() (string, error) {
-			return cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend, input)
+		stopWatch := context.AfterFunc(ctx, func() {
+			cancelRun(stt.ErrStopRequested)
 		})
+		out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
+			return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, cfg.Backend, input)
+		})
+		stopWatch()
 		if err != nil {
 			if out == "" {
 				return fmt.Errorf("recognize: %w", err)
@@ -398,6 +422,35 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		}
 	}
 	return resultErr
+}
+
+// watchServiceStop asks the daemon to stop the active recording when ctx is
+// canceled. It retries while the recognize request is still being prepared so
+// a Ctrl+C before the daemon starts capture is not lost. The returned function
+// waits for the watcher to finish; close done before calling it.
+func (cmd *command) watchServiceStop(ctx context.Context, done <-chan struct{}) func() {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-ctx.Done():
+		case <-done:
+			return
+		}
+		stopCtx := context.WithoutCancel(ctx)
+		for {
+			stopped, err := cmd.deps.Service.StopRecording(stopCtx)
+			if stopped || err != nil {
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(serviceStopRetryInterval):
+			}
+		}
+	}()
+	return func() { <-finished }
 }
 
 func (cmd *command) recognizePrepared(

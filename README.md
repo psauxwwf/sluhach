@@ -195,7 +195,8 @@ By default it:
 - Uses the `parakeet-tdt-0.6b-v3` model (fast, multilingual)
 - Records from the system default input device (or `SLUHACH_INPUT` when set)
 - Stops recording after several seconds of silence (configurable)
-- Stops recording early when `sluhach recognize` is run again while recording
+- Stops recording early when `sluhach recognize` is run again while recording,
+  or on `Ctrl+C`, and recognizes the audio captured so far
 - Prints the recognized text to the terminal
 - Copies the recognized text to the clipboard
 
@@ -265,11 +266,15 @@ sluhach recognize --cpu-only
 ```
 
 Stop an active recording early without waiting for silence by invoking the same
-command again (for example by pressing the bound shortcut again):
+command again (for example by pressing the bound shortcut again) or by pressing
+`Ctrl+C` in the terminal:
 
 ```bash
 sluhach recognize
 ```
+
+In both cases the audio captured so far is transcribed and printed/copied
+before the command exits.
 
 ### Flags
 
@@ -315,9 +320,11 @@ During recording, `sluhach` prints a message indicating that it is listening
 and waiting for silence to stop. Running `sluhach recognize` again while
 recording is active stops capture immediately and transcribes the audio
 captured so far; the second invocation prints `stopping recording` and exits,
-while the first one handles the result. When recognition finishes, you will see
-the recognized text in the terminal and, unless `--no-paste` is used, a message
-confirming that the text was copied to the clipboard.
+while the first one handles the result. Pressing `Ctrl+C` in the first
+invocation also stops capture, transcribes the audio captured so far, prints
+and copies the result, and exits without an error. When recognition finishes,
+you will see the recognized text in the terminal and, unless `--no-paste` is
+used, a message confirming that the text was copied to the clipboard.
 
 If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
