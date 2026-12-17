@@ -95,8 +95,8 @@ type Engine interface {
 	Recognize(ctx context.Context, model string, wait int) (string, error)
 }
 
-// Changed describes which options the user explicitly set on restart.
-type Changed struct {
+// OptionChanges describes which options the user explicitly set on restart.
+type OptionChanges struct {
 	Model       bool
 	IdleTimeout bool
 	Backend     bool
@@ -171,8 +171,8 @@ func (s *Service) Start(ctx context.Context, opts Options) (Reply, bool, error) 
 }
 
 // Restart stops the running daemon, if any, and starts a new one. Options from
-// the previous daemon are preserved unless Changed marks a flag as overridden.
-func (s *Service) Restart(ctx context.Context, opts Options, changed Changed) (Reply, error) {
+// the previous daemon are preserved unless OptionChanges marks a flag as overridden.
+func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChanges) (Reply, error) {
 	if err := opts.Validate(); err != nil {
 		return Reply{}, err
 	}

@@ -30,23 +30,23 @@ const (
 
 // Capabilities describes the optional features supported by a model.
 type Capabilities struct {
-	// Streaming reports whether the model supports streaming inference.
-	Streaming bool
-	// Translate reports whether the model can translate speech to English.
-	Translate bool
-	// LanguageDetection reports whether the model detects the spoken language.
-	LanguageDetection bool
-	// Timestamps reports whether the model produces timestamps.
-	Timestamps bool
-	// Diarize reports whether the model supports speaker diarization.
-	Diarize bool
+	// SupportsStreaming reports whether the model supports streaming inference.
+	SupportsStreaming bool
+	// SupportsTranslation reports whether the model can translate speech to English.
+	SupportsTranslation bool
+	// SupportsLanguageDetection reports whether the model detects the spoken language.
+	SupportsLanguageDetection bool
+	// SupportsTimestamps reports whether the model produces timestamps.
+	SupportsTimestamps bool
+	// SupportsDiarization reports whether the model supports speaker diarization.
+	SupportsDiarization bool
 }
 
 // Model describes a speech recognition model from the catalog or a locally
 // installed model.
 type Model struct {
-	// Lang is the model language or a short language summary.
-	Lang string
+	// Language is the model language or a short language summary.
+	Language string
 	// Name is the model identifier (catalog id for catalog models, directory
 	// name for directory models, or file name without .gguf for flat models).
 	Name string
@@ -54,8 +54,8 @@ type Model struct {
 	Title string
 	// Size is the human-readable model size.
 	Size string
-	// Desc is a short model description.
-	Desc string
+	// Description is a short model description.
+	Description string
 	// Path is the local filesystem path for installed models.
 	Path string
 	// Repository is the Hugging Face repository, for example
@@ -104,9 +104,9 @@ func Catalog() []Model {
 	return catalogModels()
 }
 
-// Avail returns the list of models available for download. It does not perform
+// Available returns the list of models available for download. It does not perform
 // any network requests and returns ctx.Err() when the context is already done.
-func (m *Manager) Avail(ctx context.Context) ([]Model, error) {
+func (m *Manager) Available(ctx context.Context) ([]Model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -232,7 +232,7 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 
 	dirPath := filepath.Join(m.modelDir, name)
 	if info, err := os.Lstat(dirPath); err == nil && info.IsDir() {
-		if err := fs.Remove(dirPath); err != nil {
+		if err := fs.RemoveAll(dirPath); err != nil {
 			return fmt.Errorf("remove model %q: %w", name, err)
 		}
 		return nil

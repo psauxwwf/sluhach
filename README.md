@@ -95,7 +95,7 @@ are loaded from the same directory through the `$ORIGIN` RUNPATH, with no
 mkdir -p ~/opt/sluhach
 tar -xzf bin/sluhach-<version>-linux-amd64.tar.gz -C ~/opt/sluhach
 ~/opt/sluhach/sluhach --version
-~/opt/sluhach/sluhach models avail
+~/opt/sluhach/sluhach models available
 ```
 
 Installing the archive to `/usr/local/bin` or another directory works the same
@@ -148,15 +148,15 @@ sluhach --help
 
 The main functionality is exposed via three top‑level commands:
 
-- `sluhach reco` – record from the microphone and recognize speech
+- `sluhach recognize` – record from the microphone and recognize speech
 - `sluhach models` – manage GGUF speech recognition models
 - `sluhach service` – manage the background warm-model service
 
 ---
 
-## `reco` – record and recognize speech
+## `recognize` – record and recognize speech
 
-The `reco` command records from the default microphone and recognizes speech in
+The `recognize` command records from the default microphone and recognizes speech in
 batch mode using a selected GGUF model.
 
 By default it:
@@ -168,6 +168,7 @@ By default it:
 
 Aliases:
 
+- `sluhach recognize` (canonical)
 - `sluhach reco`
 - `sluhach r`
 
@@ -176,37 +177,37 @@ Aliases:
 Record from the microphone, recognize speech and copy text to the clipboard:
 
 ```bash
-sluhach reco
+sluhach recognize
 ```
 
 Use the Russian GigaAM model from the catalog:
 
 ```bash
-sluhach reco -m gigaam-v3-e2e-rnnt
+sluhach recognize -m gigaam-v3-e2e-rnnt
 ```
 
 Use a smaller multilingual Whisper model:
 
 ```bash
-sluhach reco -m whisper-small
+sluhach recognize -m whisper-small
 ```
 
 Wait up to 8 seconds of silence before stopping recording:
 
 ```bash
-sluhach reco -w 8
+sluhach recognize -w 8
 ```
 
 Print the recognized text only (do not copy to clipboard):
 
 ```bash
-sluhach reco --no-paste
+sluhach recognize --no-paste
 ```
 
 Force the CPU backend:
 
 ```bash
-sluhach reco --cpu-only
+sluhach recognize --cpu-only
 ```
 
 ### Flags
@@ -285,7 +286,7 @@ The `models` command groups subcommands for working with GGUF models.
 
 Aliases:
 
-- `sluhach models`
+- `sluhach models` (canonical)
 - `sluhach m`
 
 Run without subcommands to see help:
@@ -297,16 +298,18 @@ sluhach models --help
 Models are installed under `~/.local/share/sluhach/<id>/<filename>.gguf` by
 default. Custom models can also be placed manually either as
 `<model-dir>/<name>/<file>.gguf` or as a flat `<model-dir>/<file>.gguf` file,
-and can be selected with `reco -m`.
+and can be selected with `recognize -m`.
 
-### `models avail` – list models available for download
+### `models available` – list models available for download
 
 Show models available in the built‑in offline catalog. The catalog is embedded
 in the binary and requires no network access.
 
 ```bash
-sluhach models avail
+sluhach models available
 ```
+
+The legacy alias `sluhach models avail` is also accepted.
 
 It includes five GGUF models:
 
@@ -319,10 +322,10 @@ It includes five GGUF models:
 The output is a table with:
 
 - `#` – index number
-- `Lang` – language code or `multilingual`
+- `Language` – language code or `multilingual`
 - `Name` – model name
 - `Size` – approximate size of the model
-- `Desc` – short description
+- `Description` – short description
 
 Use the `Name` from this list with `sluhach models load` to download a
 particular model.
@@ -407,7 +410,7 @@ custom files (`<model-dir>/<file>.gguf`) are listed.
   connection is only required when downloading new models (depending on your
   configuration).
 - The transcribe.cpp backend is fixed for the lifetime of a process. Changing
-  `SLUHACH_BACKEND` affects new `reco` processes and `service start`/`restart`;
+  `SLUHACH_BACKEND` affects new `recognize` processes and `service start`/`restart`;
   use `service restart` to apply a different backend to a running service.
 - Clipboard and notifications depend on the underlying OS support and may
   behave slightly differently across platforms.

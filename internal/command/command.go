@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"sluhach/internal/service"
-	"sluhach/pkg/clip"
+	"sluhach/pkg/clipboard"
 	"sluhach/pkg/models"
 	"sluhach/pkg/notify"
 	"sluhach/pkg/transcribe"
@@ -44,8 +44,8 @@ type ModelManager interface {
 	// Load downloads and installs model, writing download progress to progress
 	// when it is non-nil.
 	Load(ctx context.Context, model string, progress io.Writer) error
-	// Avail lists models available for download.
-	Avail(ctx context.Context) ([]models.Model, error)
+	// Available lists models available for download.
+	Available(ctx context.Context) ([]models.Model, error)
 	// Remove deletes the locally installed model.
 	Remove(ctx context.Context, model string) error
 	// List returns locally installed models.
@@ -64,7 +64,7 @@ type Service interface {
 	// Stop stops the daemon.
 	Stop(ctx context.Context) error
 	// Restart stops and starts the daemon, applying changed options.
-	Restart(ctx context.Context, opts service.Options, changed service.Changed) (service.Reply, error)
+	Restart(ctx context.Context, opts service.Options, changed service.OptionChanges) (service.Reply, error)
 }
 
 // Deps holds the dependencies of the CLI command tree. Nil callbacks for
@@ -91,7 +91,7 @@ type command struct {
 	cpuOnly bool
 }
 
-type recoConfig struct {
+type recognizeConfig struct {
 	Model        string
 	Wait         int
 	NoPaste      bool
@@ -102,10 +102,10 @@ type recoConfig struct {
 // New builds the root sluhach command tree.
 func New(deps Deps) *cobra.Command {
 	if deps.Notify == nil {
-		deps.Notify = func(title, body string) error { return notify.Notify(title, body) }
+		deps.Notify = func(title, body string) error { return notify.Send(title, body) }
 	}
 	if deps.Copy == nil {
-		deps.Copy = clip.Clip
+		deps.Copy = clipboard.Copy
 	}
 	if deps.Backend == "" {
 		deps.Backend = transcribe.BackendCPU
@@ -141,18 +141,18 @@ the transcribe.cpp compute backend with SLUHACH_BACKEND (cpu, auto, vulkan,
 cuda, metal) or force CPU with --cpu-only.
 
 Main commands:
-  sluhach reco
+  sluhach recognize
       Record from microphone and recognize speech.
 
   sluhach models ...
-      Manage GGUF speech recognition models (list, load, remove, avail).
+      Manage GGUF speech recognition models (list, load, remove, available).
 
   sluhach service ...
       Manage the background warm-model service.`,
-		Example: `  sluhach reco
-  sluhach reco -m gigaam-v3-e2e-rnnt
+		Example: `  sluhach recognize
+  sluhach recognize -m gigaam-v3-e2e-rnnt
   sluhach models load whisper-small
-  sluhach models avail
+  sluhach models available
   sluhach service start`,
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, _ []string) error { return c.Help() },
@@ -161,21 +161,21 @@ Main commands:
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
 	root.PersistentFlags().BoolVar(&cmd.cpuOnly, "cpu-only", false, "force the CPU backend (overrides SLUHACH_BACKEND)")
-	root.AddCommand(cmd.recoCmd())
+	root.AddCommand(cmd.recognizeCmd())
 	root.AddCommand(cmd.modelsCmd())
 	root.AddCommand(cmd.serviceCmd())
 	return root
 }
 
-func (cmd *command) recoCmd() *cobra.Command {
+func (cmd *command) recognizeCmd() *cobra.Command {
 	var (
 		model   string
 		wait    int
 		noPaste bool
 	)
-	reco := &cobra.Command{
-		Use:     "reco (alias:r)",
-		Aliases: []string{"r"},
+	recognize := &cobra.Command{
+		Use:     "recognize",
+		Aliases: []string{"reco", "r"},
 		Short:   "Recognize speech",
 		Long: `Records speech from the microphone and recognizes it with transcribe.cpp
 in batch mode using the selected GGUF model.
@@ -190,27 +190,27 @@ parakeet-tdt-0.6b-v3, whisper-small, gigaam-v3-e2e-rnnt) or a path to a
 .gguf file or directory.
 
 Examples:
-  sluhach reco
+  sluhach recognize
       Record from microphone, recognize and copy the text.
 
-  sluhach reco -m gigaam-v3-e2e-rnnt
+  sluhach recognize -m gigaam-v3-e2e-rnnt
       Use the Russian GigaAM model from the catalog.
 
-  sluhach reco -m ./models/custom.gguf -w 8
+  sluhach recognize -m ./models/custom.gguf -w 8
       Use a custom GGUF file and wait up to 8 seconds of silence.
 
-  sluhach reco --no-paste
+  sluhach recognize --no-paste
       Do not copy the result to the clipboard, only print it to the terminal.
 
-  sluhach reco --cpu-only
+  sluhach recognize --cpu-only
       Force the CPU backend for in-process recognition.`,
-		Example: `  sluhach reco
-  sluhach reco -m gigaam-v3-e2e-rnnt
-  sluhach reco -m whisper-small -w 8
-  sluhach reco --no-paste`,
+		Example: `  sluhach recognize
+  sluhach recognize -m gigaam-v3-e2e-rnnt
+  sluhach recognize -m whisper-small -w 8
+  sluhach recognize --no-paste`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return cmd.runReco(c.Context(), recoConfig{
+			return cmd.runRecognize(c.Context(), recognizeConfig{
 				Model:        model,
 				Wait:         wait,
 				NoPaste:      noPaste,
@@ -219,13 +219,13 @@ Examples:
 			}, c.OutOrStdout())
 		},
 	}
-	reco.Flags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory")
-	reco.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
-	reco.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
-	return reco
+	recognize.Flags().StringVarP(&model, "model", "m", defaultModel, "model name from the catalog or path to a .gguf file/directory")
+	recognize.Flags().IntVarP(&wait, "wait", "w", 5, "Seconds of silence before stop")
+	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
+	return recognize
 }
 
-func (cmd *command) runReco(ctx context.Context, cfg recoConfig, output io.Writer) error {
+func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, output io.Writer) error {
 	if cfg.Model == "" {
 		return errors.New("model must not be empty")
 	}
@@ -294,7 +294,7 @@ func (cmd *command) runReco(ctx context.Context, cfg recoConfig, output io.Write
 
 func (cmd *command) modelsCmd() *cobra.Command {
 	models := &cobra.Command{
-		Use:     "models (alias:m)",
+		Use:     "models",
 		Aliases: []string{"m"},
 		Short:   "Manage models",
 		Long: `Manage GGUF speech recognition models for transcribe.cpp.
@@ -309,12 +309,12 @@ func (cmd *command) modelsCmd() *cobra.Command {
   sluhach models remove [name]
       Remove a locally installed model from the models directory.
 
-  sluhach models avail
+  sluhach models available
       Show the built-in offline catalog of models available for download.`,
 		Example: `  sluhach models list
   sluhach models load whisper-small
   sluhach models remove whisper-small
-  sluhach models avail`,
+  sluhach models available`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
@@ -364,16 +364,17 @@ This does not affect any remote resources, only local files are deleted.`,
 			},
 		},
 		{
-			Use:   "avail",
-			Short: "List models available for download",
+			Use:     "available",
+			Aliases: []string{"avail"},
+			Short:   "List models available for download",
 			Long: `Show models that are available for download from the built-in offline catalog.
 
 The catalog is embedded in sluhach and requires no network access. It includes
 language, name, size and a short description for each GGUF model.`,
-			Example: "  sluhach models avail",
+			Example: "  sluhach models available",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				return cmd.runAvail(c.Context(), c.OutOrStdout())
+				return cmd.runAvailable(c.Context(), c.OutOrStdout())
 			},
 		},
 	}...)
@@ -406,16 +407,16 @@ func (cmd *command) runList(ctx context.Context, output io.Writer) error {
 	return writeTable(output, []string{"#", "Name", "Path"}, rows)
 }
 
-func (cmd *command) runAvail(ctx context.Context, output io.Writer) error {
-	list, err := cmd.deps.Models.Avail(ctx)
+func (cmd *command) runAvailable(ctx context.Context, output io.Writer) error {
+	list, err := cmd.deps.Models.Available(ctx)
 	if err != nil {
 		return err
 	}
 	rows := make([][]string, 0, len(list))
 	for i, m := range list {
-		rows = append(rows, []string{fmt.Sprint(i + 1), m.Lang, m.Name, m.Size, m.Desc})
+		rows = append(rows, []string{fmt.Sprint(i + 1), m.Language, m.Name, m.Size, m.Description})
 	}
-	return writeTable(output, []string{"#", "Lang", "Name", "Size", "Desc"}, rows)
+	return writeTable(output, []string{"#", "Language", "Name", "Size", "Description"}, rows)
 }
 
 func writeTable(output io.Writer, header []string, rows [][]string) error {

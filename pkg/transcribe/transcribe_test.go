@@ -100,8 +100,8 @@ func TestLoadModelValidation(t *testing.T) {
 
 func TestModelNilAndFreed(t *testing.T) {
 	var nilModel *Model
-	if got := nilModel.Arch(); got != "" {
-		t.Fatalf("nil Model.Arch() = %q, want empty", got)
+	if got := nilModel.Architecture(); got != "" {
+		t.Fatalf("nil Model.Architecture() = %q, want empty", got)
 	}
 	if got := nilModel.Backend(); got != "" {
 		t.Fatalf("nil Model.Backend() = %q, want empty", got)
@@ -178,8 +178,8 @@ func TestIntegrationModel(t *testing.T) {
 	}
 	defer model.Free()
 
-	if arch := model.Arch(); arch == "" {
-		t.Fatal("Arch() is empty")
+	if arch := model.Architecture(); arch == "" {
+		t.Fatal("Architecture() is empty")
 	}
 	if backend := model.Backend(); backend != "cpu" {
 		t.Fatalf("Backend() = %q, want %q", backend, "cpu")
@@ -207,5 +207,5 @@ func TestIntegrationModel(t *testing.T) {
 		t.Fatalf("Transcribe(silence) error = %v", err)
 	}
 	t.Logf("arch=%q variant=%q backend=%q langs=%d text=%q",
-		model.Arch(), model.Variant(), model.Backend(), len(caps.Languages), text)
+		model.Architecture(), model.Variant(), model.Backend(), len(caps.Languages), text)
 }

@@ -141,11 +141,11 @@ func (f *fakeSession) callSizes() []int {
 	return sizes
 }
 
-func newTestSTT(
+func newTestRecognizer(
 	capture audioCapture,
 	caps transcribe.Capabilities,
 	session transcriptionSession,
-) (*SpeechToText, *int) {
+) (*Recognizer, *int) {
 	s := New("")
 	s.newCapture = func() audioCapture { return capture }
 	s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
@@ -169,7 +169,7 @@ func TestRecognizeShortAudioTranscribes(t *testing.T) {
 		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
 	}}}
 	session := &fakeSession{texts: []string{"  hello world \n"}}
-	s, created := newTestSTT(capture, transcribe.Capabilities{}, session)
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
 	s.maxDuration = 50 * time.Millisecond
 
 	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
@@ -202,7 +202,7 @@ func TestRecognizeSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 		at:      time.Unix(0, 0).Add(100 * time.Millisecond),
 	}}}
 	session := &fakeSession{texts: []string{"hallucination"}}
-	s, created := newTestSTT(capture, transcribe.Capabilities{}, session)
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
 	s.maxDuration = 100 * time.Millisecond
 
 	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
@@ -222,7 +222,7 @@ func TestRecognizeSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 
 func TestFinishEmptyRecordingReturnsEmptyWithoutTranscribing(t *testing.T) {
 	session := &fakeSession{texts: []string{"hallucination"}}
-	s, created := newTestSTT(&fakeCapture{}, transcribe.Capabilities{}, session)
+	s, created := newTestRecognizer(&fakeCapture{}, transcribe.Capabilities{}, session)
 
 	text, err := s.finish(context.Background(), &transcribe.Model{}, recording{speech: true}, transcribe.Capabilities{})
 	if err != nil {
@@ -244,7 +244,7 @@ func TestRecognizeStopsAfterWaitSilence(t *testing.T) {
 		{samples: silence, at: time.Unix(0, 0).Add(1050 * time.Millisecond)},
 	}}
 	session := &fakeSession{texts: []string{"done"}}
-	s, created := newTestSTT(capture, transcribe.Capabilities{}, session)
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
 
 	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 1)
 	if err != nil {
@@ -269,7 +269,7 @@ func TestRecognizeChunking(t *testing.T) {
 		at:      time.Unix(0, 0).Add(2500 * time.Millisecond),
 	}}}
 	session := &fakeSession{texts: []string{"  one ", "two", " three\n"}}
-	s, created := newTestSTT(capture, transcribe.Capabilities{MaxAudioMS: 1000}, session)
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{MaxAudioMillis: 1000}, session)
 	s.maxDuration = 2500 * time.Millisecond
 
 	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
@@ -349,7 +349,7 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 	started := make(chan struct{})
 	capture := &fakeCapture{startedCh: started}
 	session := &fakeSession{texts: []string{"unused"}}
-	s, created := newTestSTT(capture, transcribe.Capabilities{}, session)
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	type result struct {
@@ -391,7 +391,7 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 
 func TestRecognizePreCanceledContext(t *testing.T) {
 	capture := &fakeCapture{}
-	s, _ := newTestSTT(capture, transcribe.Capabilities{}, &fakeSession{})
+	s, _ := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -407,7 +407,7 @@ func TestRecognizePreCanceledContext(t *testing.T) {
 
 func TestRecognizeCaptureStartError(t *testing.T) {
 	capture := &fakeCapture{startErr: errors.New("no microphone")}
-	s, created := newTestSTT(capture, transcribe.Capabilities{}, &fakeSession{})
+	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
 
 	_, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
 	if err == nil || !contains(err.Error(), "start audio capture") || !contains(err.Error(), "no microphone") {

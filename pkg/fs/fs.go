@@ -11,14 +11,14 @@ import (
 	"strings"
 )
 
-// Exists returns nil if path exists and an error from os.Stat otherwise.
-func Exists(path string) error {
+// Exists reports whether path exists.
+func Exists(path string) bool {
 	_, err := os.Stat(path)
-	return err
+	return err == nil
 }
 
-// CreateDirs creates path and any missing parent directories.
-func CreateDirs(path string) error {
+// MkdirAll creates path and any missing parent directories.
+func MkdirAll(path string) error {
 	return os.MkdirAll(path, 0o755)
 }
 
@@ -35,8 +35,8 @@ func List(path string) ([]string, error) {
 	return result, nil
 }
 
-// Remove removes path and its contents.
-func Remove(path string) error {
+// RemoveAll removes path and its contents.
+func RemoveAll(path string) error {
 	return os.RemoveAll(path)
 }
 
@@ -58,13 +58,13 @@ func Unzip(src, dest string) error {
 		}
 
 		if f.FileInfo().IsDir() {
-			if err := CreateDirs(fpath); err != nil {
+			if err := MkdirAll(fpath); err != nil {
 				return fmt.Errorf("create dir %s: %w", fpath, err)
 			}
 			continue
 		}
 
-		if err := CreateDirs(filepath.Dir(fpath)); err != nil {
+		if err := MkdirAll(filepath.Dir(fpath)); err != nil {
 			return fmt.Errorf("create dir %s: %w", filepath.Dir(fpath), err)
 		}
 

@@ -13,7 +13,7 @@ import (
 
 // Engine owns the currently loaded model and serializes access to it.
 type Engine struct {
-	stt *stt.SpeechToText
+	recognizer *stt.Recognizer
 
 	mu    sync.RWMutex
 	name  string
@@ -23,7 +23,7 @@ type Engine struct {
 // New returns an engine that loads models from modelDir using backend. An
 // empty backend selects CPU.
 func New(modelDir string, backend transcribe.Backend) *Engine {
-	return &Engine{stt: stt.NewWithBackend(modelDir, backend)}
+	return &Engine{recognizer: stt.NewWithBackend(modelDir, backend)}
 }
 
 // Warm loads model into memory unless it is already loaded.
@@ -44,7 +44,7 @@ func (e *Engine) loadLocked(ctx context.Context, model string) error {
 		return err
 	}
 	e.unloadLocked()
-	m, err := e.stt.LoadModel(model)
+	m, err := e.recognizer.LoadModel(model)
 	if err != nil {
 		return fmt.Errorf("load model %q: %w", model, err)
 	}
@@ -88,7 +88,7 @@ func (e *Engine) Recognize(ctx context.Context, model string, wait int) (string,
 		}
 		e.mu.RLock()
 		if e.model != nil && e.name == model {
-			text, err := e.stt.Recognize(ctx, e.model, wait)
+			text, err := e.recognizer.Recognize(ctx, e.model, wait)
 			e.mu.RUnlock()
 			if err != nil {
 				return "", fmt.Errorf("recognize: %w", err)

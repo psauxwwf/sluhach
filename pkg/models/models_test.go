@@ -67,7 +67,7 @@ func TestCatalog(t *testing.T) {
 		if !strings.HasPrefix(model.Repository, "handy-computer/") {
 			t.Errorf("%s: Repository = %q", name, model.Repository)
 		}
-		if model.Title == "" || model.Desc == "" || model.Lang == "" {
+		if model.Title == "" || model.Description == "" || model.Language == "" {
 			t.Errorf("%s: missing metadata: %+v", name, model)
 		}
 	}
@@ -93,10 +93,10 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%s languages missing ru/en", name)
 		}
 	}
-	if !byName["parakeet-unified-en-0.6b"].Capabilities.Streaming {
+	if !byName["parakeet-unified-en-0.6b"].Capabilities.SupportsStreaming {
 		t.Errorf("parakeet-unified-en-0.6b should support streaming")
 	}
-	if byName["parakeet-tdt-0.6b-v3"].Capabilities.Streaming {
+	if byName["parakeet-tdt-0.6b-v3"].Capabilities.SupportsStreaming {
 		t.Errorf("parakeet-tdt-0.6b-v3 should not support streaming")
 	}
 
@@ -109,23 +109,23 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
-func TestAvail(t *testing.T) {
+func TestAvailable(t *testing.T) {
 	m := New(t.TempDir())
-	got, err := m.Avail(context.Background())
+	got, err := m.Available(context.Background())
 	if err != nil {
-		t.Fatalf("Avail: %v", err)
+		t.Fatalf("Available: %v", err)
 	}
 	if len(got) != len(Catalog()) {
 		t.Fatalf("got %d models, want %d", len(got), len(Catalog()))
 	}
 	got[0].Name = "mutated"
 	if Catalog()[0].Name == "mutated" {
-		t.Fatal("Avail returned shared state")
+		t.Fatal("Available returned shared state")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := m.Avail(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := m.Available(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
@@ -137,16 +137,16 @@ func sha256Hex(data []byte) string {
 
 func testModel(name string, content []byte) Model {
 	return Model{
-		Name:       name,
-		Title:      "Test Model",
-		Lang:       "en",
-		Desc:       "test model",
-		Repository: "handy-computer/" + name + "-gguf",
-		Revision:   strings.Repeat("a", 40),
-		Filename:   name + "-Q8_0.gguf",
-		SHA256:     sha256Hex(content),
-		SizeBytes:  int64(len(content)),
-		Languages:  []string{"en"},
+		Name:        name,
+		Title:       "Test Model",
+		Language:    "en",
+		Description: "test model",
+		Repository:  "handy-computer/" + name + "-gguf",
+		Revision:    strings.Repeat("a", 40),
+		Filename:    name + "-Q8_0.gguf",
+		SHA256:      sha256Hex(content),
+		SizeBytes:   int64(len(content)),
+		Languages:   []string{"en"},
 	}
 }
 

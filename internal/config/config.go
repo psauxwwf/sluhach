@@ -36,7 +36,7 @@ func New() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := fs.CreateDirs(cfg.ModelDir); err != nil {
+	if err := fs.MkdirAll(cfg.ModelDir); err != nil {
 		return nil, fmt.Errorf("create model dir %q: %w", cfg.ModelDir, err)
 	}
 	return &cfg, nil

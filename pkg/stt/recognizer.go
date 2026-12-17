@@ -26,9 +26,9 @@ type transcriptionSession interface {
 	Free()
 }
 
-// SpeechToText recognizes speech using transcribe.cpp models from a local
+// Recognizer recognizes speech using transcribe.cpp models from a local
 // model directory.
-type SpeechToText struct {
+type Recognizer struct {
 	modelDir string
 	backend  transcribe.Backend
 
@@ -48,23 +48,23 @@ type recording struct {
 	speech  bool
 }
 
-// New returns a SpeechToText that loads models from modelDir using the CPU
+// New returns a Recognizer that loads models from modelDir using the CPU
 // backend.
 //
 // PortAudio development headers are required:
 // sudo apt-get install portaudio19-dev
 // sudo dnf install portaudio-devel
-func New(modelDir string) *SpeechToText {
+func New(modelDir string) *Recognizer {
 	return NewWithBackend(modelDir, transcribe.BackendCPU)
 }
 
-// NewWithBackend returns a SpeechToText that loads models from modelDir using
+// NewWithBackend returns a Recognizer that loads models from modelDir using
 // the selected transcribe.cpp backend. An empty backend selects CPU.
-func NewWithBackend(modelDir string, backend transcribe.Backend) *SpeechToText {
+func NewWithBackend(modelDir string, backend transcribe.Backend) *Recognizer {
 	if backend == "" {
 		backend = transcribe.BackendCPU
 	}
-	return &SpeechToText{
+	return &Recognizer{
 		modelDir: modelDir,
 		backend:  backend,
 		initBackend: func(b transcribe.Backend) error {
@@ -92,11 +92,11 @@ func NewWithBackend(modelDir string, backend transcribe.Backend) *SpeechToText {
 // LoadModel loads the GGUF model named name from the model directory. name
 // may be a model name (directory or flat .gguf file under ModelDir) or a path
 // to a .gguf file or directory.
-func (s *SpeechToText) LoadModel(name string) (*transcribe.Model, error) {
+func (s *Recognizer) LoadModel(name string) (*transcribe.Model, error) {
 	return s.loadModel(name, s.backend)
 }
 
-func (s *SpeechToText) loadModel(name string, backend transcribe.Backend) (*transcribe.Model, error) {
+func (s *Recognizer) loadModel(name string, backend transcribe.Backend) (*transcribe.Model, error) {
 	if backend == "" {
 		backend = s.backend
 	}
@@ -123,7 +123,7 @@ func (s *SpeechToText) loadModel(name string, backend transcribe.Backend) (*tran
 // Leading silence never triggers the silence timer. If no speech is detected
 // (or the buffer is empty), Recognize returns an empty string without invoking
 // the transcription engine.
-func (s *SpeechToText) Recognize(ctx context.Context, model *transcribe.Model, wait int) (string, error) {
+func (s *Recognizer) Recognize(ctx context.Context, model *transcribe.Model, wait int) (string, error) {
 	if model == nil {
 		return "", errors.New("model is nil")
 	}
@@ -144,7 +144,7 @@ func (s *SpeechToText) Recognize(ctx context.Context, model *transcribe.Model, w
 	return s.finish(ctx, model, rec, caps)
 }
 
-func (s *SpeechToText) finish(
+func (s *Recognizer) finish(
 	ctx context.Context,
 	model *transcribe.Model,
 	rec recording,
@@ -158,7 +158,7 @@ func (s *SpeechToText) finish(
 	return s.transcribe(ctx, model, rec.samples, caps)
 }
 
-func (s *SpeechToText) record(ctx context.Context, wait int) (recording, error) {
+func (s *Recognizer) record(ctx context.Context, wait int) (recording, error) {
 	capture := s.newCapture()
 	chunks := make(chan audioChunk, captureQueueSize)
 	done := make(chan struct{})
@@ -227,7 +227,7 @@ loop:
 	return recording{samples: buffer, speech: detector.hasSpeech}, nil
 }
 
-func (s *SpeechToText) transcribe(
+func (s *Recognizer) transcribe(
 	ctx context.Context,
 	model *transcribe.Model,
 	samples []float32,
@@ -236,7 +236,7 @@ func (s *SpeechToText) transcribe(
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	parts := splitAudio(samples, caps.MaxAudioMS)
+	parts := splitAudio(samples, caps.MaxAudioMillis)
 	session, err := s.newSession(model)
 	if err != nil {
 		return "", fmt.Errorf("create transcription session: %w", err)
@@ -259,17 +259,17 @@ func (s *SpeechToText) transcribe(
 	return strings.Join(texts, " "), nil
 }
 
-// splitAudio splits samples into chunks no longer than maxAudioMS at 16 kHz.
-// maxAudioMS <= 0 means the model has no practical limit and samples is
+// splitAudio splits samples into chunks no longer than maxAudioMillis at 16 kHz.
+// maxAudioMillis <= 0 means the model has no practical limit and samples is
 // returned as a single chunk. Chunks do not overlap.
-func splitAudio(samples []float32, maxAudioMS int64) [][]float32 {
+func splitAudio(samples []float32, maxAudioMillis int64) [][]float32 {
 	if len(samples) == 0 {
 		return nil
 	}
-	if maxAudioMS <= 0 {
+	if maxAudioMillis <= 0 {
 		return [][]float32{samples}
 	}
-	maxSamples := maxAudioMS * int64(sampleRate) / 1000
+	maxSamples := maxAudioMillis * int64(sampleRate) / 1000
 	if maxSamples <= 0 {
 		return [][]float32{samples}
 	}
@@ -291,8 +291,8 @@ func splitAudio(samples []float32, maxAudioMS int64) [][]float32 {
 }
 
 // Start loads the model name using backend and recognizes speech using it. An
-// empty backend uses the backend configured on the SpeechToText.
-func (s *SpeechToText) Start(ctx context.Context, name string, wait int, backend transcribe.Backend) (string, error) {
+// empty backend uses the backend configured on the Recognizer.
+func (s *Recognizer) Start(ctx context.Context, name string, wait int, backend transcribe.Backend) (string, error) {
 	model, err := s.loadModel(name, backend)
 	if err != nil {
 		return "", err

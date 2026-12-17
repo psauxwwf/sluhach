@@ -37,15 +37,15 @@ func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, back
 }
 
 type fakeManager struct {
-	list      []models.Model
-	avail     []models.Model
-	listErr   error
-	availErr  error
-	loadErr   error
-	removeErr error
-	loadName  string
-	loadOut   io.Writer
-	removed   string
+	list         []models.Model
+	available    []models.Model
+	listErr      error
+	availableErr error
+	loadErr      error
+	removeErr    error
+	loadName     string
+	loadOut      io.Writer
+	removed      string
 }
 
 func (f *fakeManager) Load(_ context.Context, model string, progress io.Writer) error {
@@ -57,8 +57,8 @@ func (f *fakeManager) Load(_ context.Context, model string, progress io.Writer) 
 	return f.loadErr
 }
 
-func (f *fakeManager) Avail(context.Context) ([]models.Model, error) {
-	return f.avail, f.availErr
+func (f *fakeManager) Available(context.Context) ([]models.Model, error) {
+	return f.available, f.availableErr
 }
 
 func (f *fakeManager) Remove(_ context.Context, model string) error {
@@ -85,7 +85,7 @@ type fakeService struct {
 	restartErr      error
 	startOpts       service.Options
 	restartOpts     service.Options
-	restartChanged  service.Changed
+	restartChanged  service.OptionChanges
 	recognizeCalled bool
 	startCalled     bool
 	stopCalled      bool
@@ -117,7 +117,7 @@ func (f *fakeService) Stop(context.Context) error {
 	return f.stopErr
 }
 
-func (f *fakeService) Restart(_ context.Context, opts service.Options, changed service.Changed) (service.Reply, error) {
+func (f *fakeService) Restart(_ context.Context, opts service.Options, changed service.OptionChanges) (service.Reply, error) {
 	f.restartCalled = true
 	f.restartOpts = opts
 	f.restartChanged = changed
@@ -184,25 +184,25 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"sluhach", "reco", "models", "service", "--cpu-only", "transcribe.cpp"},
+			want: []string{"sluhach", "recognize", "models", "service", "--cpu-only", "transcribe.cpp"},
 		},
 		{
-			name: "reco",
-			args: []string{"reco", "--help"},
+			name: "recognize",
+			args: []string{"recognize", "--help"},
 			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", models.DefaultModel},
 		},
 		{
 			name: "models",
 			args: []string{"models", "--help"},
-			want: []string{"list", "load", "remove", "avail", "GGUF"},
+			want: []string{"list", "load", "remove", "available", "GGUF"},
 		},
 		{
-			name: "model list",
+			name: "models list",
 			args: []string{"models", "list", "--help"},
 			want: []string{"List models that are already downloaded"},
 		},
 		{
-			name: "model load",
+			name: "models load",
 			args: []string{"models", "load", "--help"},
 			want: []string{"load", "[name]", "SHA-256"},
 		},
@@ -235,12 +235,12 @@ func TestHelp(t *testing.T) {
 func TestHelpHasNoVosk(t *testing.T) {
 	commands := [][]string{
 		{"--help"},
-		{"reco", "--help"},
+		{"recognize", "--help"},
 		{"models", "--help"},
 		{"models", "list", "--help"},
 		{"models", "load", "--help"},
 		{"models", "remove", "--help"},
-		{"models", "avail", "--help"},
+		{"models", "available", "--help"},
 		{"service", "--help"},
 		{"service", "start", "--help"},
 	}
@@ -260,7 +260,7 @@ func TestHelpHasNoVosk(t *testing.T) {
 func TestUnknownFlag(t *testing.T) {
 	tests := [][]string{
 		{"--nope"},
-		{"reco", "--nope"},
+		{"recognize", "--nope"},
 		{"models", "load", "--nope"},
 		{"service", "--nope"},
 	}
@@ -277,10 +277,10 @@ func TestUnknownFlag(t *testing.T) {
 func TestExtraArgument(t *testing.T) {
 	tests := [][]string{
 		{"extra"},
-		{"reco", "extra"},
+		{"recognize", "extra"},
 		{"models", "extra"},
 		{"models", "list", "extra"},
-		{"models", "avail", "extra"},
+		{"models", "available", "extra"},
 		{"service", "extra"},
 		{"service", "start", "extra"},
 		{"service", "stop", "extra"},
@@ -296,11 +296,11 @@ func TestExtraArgument(t *testing.T) {
 	}
 }
 
-func TestRecoLocalFallback(t *testing.T) {
+func TestRecognizeLocalFallback(t *testing.T) {
 	td := newTestDeps(t)
 	td.rec.text = "hello world"
 
-	out, err := execute(t, td.deps, "reco", "-m", "custom-model", "-w", "3")
+	out, err := execute(t, td.deps, "recognize", "-m", "custom-model", "-w", "3")
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -326,9 +326,9 @@ func TestRecoLocalFallback(t *testing.T) {
 	}
 }
 
-func TestRecoDefaultModel(t *testing.T) {
+func TestRecognizeDefaultModel(t *testing.T) {
 	td := newTestDeps(t)
-	if _, err := execute(t, td.deps, "reco", "--no-paste"); err != nil {
+	if _, err := execute(t, td.deps, "recognize", "--no-paste"); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if !td.rec.called || td.rec.model != models.DefaultModel {
@@ -336,16 +336,16 @@ func TestRecoDefaultModel(t *testing.T) {
 	}
 }
 
-func TestRecoBackendSelection(t *testing.T) {
+func TestRecognizeBackendSelection(t *testing.T) {
 	tests := []struct {
 		name string
 		deps transcribe.Backend
 		args []string
 		want transcribe.Backend
 	}{
-		{name: "configured backend", deps: transcribe.BackendVulkan, args: []string{"reco", "--no-paste"}, want: transcribe.BackendVulkan},
-		{name: "cpu-only override", deps: transcribe.BackendVulkan, args: []string{"reco", "--cpu-only", "--no-paste"}, want: transcribe.BackendCPU},
-		{name: "global cpu-only override", deps: transcribe.BackendVulkan, args: []string{"--cpu-only", "reco", "--no-paste"}, want: transcribe.BackendCPU},
+		{name: "configured backend", deps: transcribe.BackendVulkan, args: []string{"recognize", "--no-paste"}, want: transcribe.BackendVulkan},
+		{name: "cpu-only override", deps: transcribe.BackendVulkan, args: []string{"recognize", "--cpu-only", "--no-paste"}, want: transcribe.BackendCPU},
+		{name: "global cpu-only override", deps: transcribe.BackendVulkan, args: []string{"--cpu-only", "recognize", "--no-paste"}, want: transcribe.BackendCPU},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -361,13 +361,13 @@ func TestRecoBackendSelection(t *testing.T) {
 	}
 }
 
-func TestRecoUsesRunningService(t *testing.T) {
+func TestRecognizeUsesRunningService(t *testing.T) {
 	t.Run("explicit model", func(t *testing.T) {
 		td := newTestDeps(t)
 		td.svc.infoErr = nil
 		td.svc.recognizeText = "via service"
 
-		out, err := execute(t, td.deps, "reco", "-m", "custom-model", "-w", "4", "--no-paste")
+		out, err := execute(t, td.deps, "recognize", "-m", "custom-model", "-w", "4", "--no-paste")
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
@@ -390,7 +390,7 @@ func TestRecoUsesRunningService(t *testing.T) {
 		td.svc.infoErr = nil
 		td.svc.recognizeText = "via service"
 
-		if _, err := execute(t, td.deps, "reco"); err != nil {
+		if _, err := execute(t, td.deps, "recognize"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
 		if td.svc.recognizeModel != "" {
@@ -402,13 +402,13 @@ func TestRecoUsesRunningService(t *testing.T) {
 	})
 }
 
-func TestRecoFallsBackWhenServiceStops(t *testing.T) {
+func TestRecognizeFallsBackWhenServiceStops(t *testing.T) {
 	td := newTestDeps(t)
 	td.svc.infoErr = nil
 	td.svc.recognizeErr = service.ErrNotRunning
 	td.rec.text = "fallback"
 
-	out, err := execute(t, td.deps, "reco", "--no-paste")
+	out, err := execute(t, td.deps, "recognize", "--no-paste")
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -420,13 +420,13 @@ func TestRecoFallsBackWhenServiceStops(t *testing.T) {
 	}
 }
 
-func TestRecoContextCanceled(t *testing.T) {
+func TestRecognizeContextCanceled(t *testing.T) {
 	td := newTestDeps(t)
 	td.rec.block = true
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := executeContext(ctx, td.deps, "reco")
+	_, err := executeContext(ctx, td.deps, "recognize")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -435,14 +435,14 @@ func TestRecoContextCanceled(t *testing.T) {
 	}
 }
 
-func TestRecoFlagValidation(t *testing.T) {
+func TestRecognizeFlagValidation(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    []string
 		wantErr string
 	}{
-		{name: "negative wait", args: []string{"reco", "-w", "-1"}, wantErr: "wait must not be negative"},
-		{name: "empty model", args: []string{"reco", "-m", ""}, wantErr: "model must not be empty"},
+		{name: "negative wait", args: []string{"recognize", "-w", "-1"}, wantErr: "wait must not be negative"},
+		{name: "empty model", args: []string{"recognize", "-m", ""}, wantErr: "model must not be empty"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -458,7 +458,7 @@ func TestRecoFlagValidation(t *testing.T) {
 	}
 }
 
-func TestRecoErrors(t *testing.T) {
+func TestRecognizeErrors(t *testing.T) {
 	tests := []struct {
 		name    string
 		setup   func(td *testDeps)
@@ -497,11 +497,29 @@ func TestRecoErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			td := newTestDeps(t)
 			tt.setup(td)
-			_, err := execute(t, td.deps, "reco")
+			_, err := execute(t, td.deps, "recognize")
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCommandAliases(t *testing.T) {
+	for _, args := range [][]string{{"reco", "--no-paste"}, {"r", "--no-paste"}} {
+		td := newTestDeps(t)
+		if _, err := execute(t, td.deps, args...); err != nil {
+			t.Fatalf("%v: Execute: %v", args, err)
+		}
+		if !td.rec.called {
+			t.Fatalf("%v: recognizer not called", args)
+		}
+	}
+	for _, args := range [][]string{{"m", "available"}, {"models", "avail"}} {
+		td := newTestDeps(t)
+		if _, err := execute(t, td.deps, args...); err != nil {
+			t.Fatalf("%v: Execute: %v", args, err)
+		}
 	}
 }
 
@@ -520,14 +538,14 @@ func TestModelCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("avail", func(t *testing.T) {
+	t.Run("available", func(t *testing.T) {
 		td := newTestDeps(t)
-		td.models.avail = []models.Model{{Lang: "en", Name: "model-a", Size: "40M", Desc: "desc"}}
-		out, err := execute(t, td.deps, "models", "avail")
+		td.models.available = []models.Model{{Language: "en", Name: "model-a", Size: "40M", Description: "desc"}}
+		out, err := execute(t, td.deps, "models", "available")
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		for _, want := range []string{"Lang", "Name", "Size", "Desc", "en", "model-a", "40M", "desc"} {
+		for _, want := range []string{"Language", "Name", "Size", "Description", "en", "model-a", "40M", "desc"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("output missing %q:\n%s", want, out)
 			}
@@ -561,7 +579,7 @@ func TestModelCommands(t *testing.T) {
 	t.Run("errors wrapped", func(t *testing.T) {
 		td := newTestDeps(t)
 		td.models.listErr = errors.New("list failed")
-		td.models.availErr = errors.New("avail failed")
+		td.models.availableErr = errors.New("available failed")
 		td.models.loadErr = errors.New("load failed")
 		td.models.removeErr = errors.New("remove failed")
 		cases := []struct {
@@ -569,7 +587,7 @@ func TestModelCommands(t *testing.T) {
 			want string
 		}{
 			{[]string{"models", "list"}, "list failed"},
-			{[]string{"models", "avail"}, "avail failed"},
+			{[]string{"models", "available"}, "available failed"},
 			{[]string{"models", "load", "m"}, "load failed"},
 			{[]string{"models", "remove", "m"}, "remove failed"},
 		}

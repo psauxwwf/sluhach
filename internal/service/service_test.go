@@ -146,7 +146,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "model-c",
 		IdleTimeout: time.Minute,
-	}, Changed{})
+	}, OptionChanges{})
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "model-c",
 		IdleTimeout: 2 * time.Minute,
-	}, Changed{Model: true, IdleTimeout: true})
+	}, OptionChanges{Model: true, IdleTimeout: true})
 	if err != nil {
 		t.Fatalf("restart with overrides: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "model-d",
 		IdleTimeout: time.Minute,
-	}, Changed{})
+	}, OptionChanges{})
 	if err != nil {
 		t.Fatalf("restart when stopped: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "missing",
 		IdleTimeout: time.Hour,
-	}, Changed{Model: true}); err == nil {
+	}, OptionChanges{Model: true}); err == nil {
 		t.Fatal("restart with missing model unexpectedly succeeded")
 	}
 	if _, err := svc.Info(ctx); !errors.Is(err, ErrNotRunning) {
@@ -362,7 +362,7 @@ func TestBackendPreservedOnRestart(t *testing.T) {
 
 	next := opts
 	next.Backend = "cpu"
-	restarted, err := svc.Restart(ctx, next, Changed{})
+	restarted, err := svc.Restart(ctx, next, OptionChanges{})
 	if err != nil {
 		t.Fatalf("restart preserving backend: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestBackendPreservedOnRestart(t *testing.T) {
 		t.Fatalf("preserved backend = %q, want vulkan", restarted.Options.Backend)
 	}
 
-	restarted, err = svc.Restart(ctx, next, Changed{Backend: true})
+	restarted, err = svc.Restart(ctx, next, OptionChanges{Backend: true})
 	if err != nil {
 		t.Fatalf("restart switching backend: %v", err)
 	}

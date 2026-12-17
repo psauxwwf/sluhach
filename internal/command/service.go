@@ -114,7 +114,7 @@ func (cmd *command) runServiceStop(ctx context.Context, output io.Writer) error 
 }
 
 func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, output io.Writer) error {
-	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options, service.Changed{
+	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options, service.OptionChanges{
 		Model:       cfg.ModelChanged,
 		IdleTimeout: cfg.IdleTimeoutChanged,
 		Backend:     cfg.BackendChanged,

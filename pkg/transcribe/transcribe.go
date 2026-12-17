@@ -280,16 +280,16 @@ type Capabilities struct {
 	NativeSampleRate int
 	// Languages is the list of short language codes supported by the model.
 	Languages []string
-	// SupportsLanguageDetect reports whether the model can auto-detect the
+	// SupportsLanguageDetection reports whether the model can auto-detect the
 	// language without a hint.
-	SupportsLanguageDetect bool
-	// SupportsTranslate reports whether the model supports translation.
-	SupportsTranslate bool
+	SupportsLanguageDetection bool
+	// SupportsTranslation reports whether the model supports translation.
+	SupportsTranslation bool
 	// SupportsStreaming reports whether the model supports streaming.
 	SupportsStreaming bool
-	// MaxAudioMS is the longest audio accepted in one run, in milliseconds;
+	// MaxAudioMillis is the longest audio accepted in one run, in milliseconds;
 	// 0 means no practical limit.
-	MaxAudioMS int64
+	MaxAudioMillis int64
 }
 
 // Model is a loaded transcribe.cpp model.
@@ -354,9 +354,9 @@ func LoadModel(path string) (*Model, error) {
 	return &Model{ptr: out}, nil
 }
 
-// Arch returns the model architecture string (for example "whisper").
+// Architecture returns the model architecture string (for example "whisper").
 // It returns an empty string if the model is nil or freed.
-func (m *Model) Arch() string {
+func (m *Model) Architecture() string {
 	if m == nil {
 		return ""
 	}
@@ -418,11 +418,11 @@ func (m *Model) Capabilities() (Capabilities, error) {
 	}
 
 	out := Capabilities{
-		NativeSampleRate:       int(caps.native_sample_rate),
-		SupportsLanguageDetect: bool(caps.supports_language_detect),
-		SupportsTranslate:      bool(caps.supports_translate),
-		SupportsStreaming:      bool(caps.supports_streaming),
-		MaxAudioMS:             int64(caps.max_audio_ms),
+		NativeSampleRate:          int(caps.native_sample_rate),
+		SupportsLanguageDetection: bool(caps.supports_language_detect),
+		SupportsTranslation:       bool(caps.supports_translate),
+		SupportsStreaming:         bool(caps.supports_streaming),
+		MaxAudioMillis:            int64(caps.max_audio_ms),
 	}
 	n := int(caps.n_languages)
 	if n > 0 && caps.languages != nil {

@@ -67,11 +67,11 @@ func TestUnzipRejectsZipSlip(t *testing.T) {
 
 func TestHelpers(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "b")
-	if err := CreateDirs(dir); err != nil {
-		t.Fatalf("CreateDirs: %v", err)
+	if err := MkdirAll(dir); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := Exists(dir); err != nil {
-		t.Fatalf("Exists: %v", err)
+	if !Exists(dir) {
+		t.Fatalf("Exists(%q) = false, want true", dir)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -80,10 +80,10 @@ func TestHelpers(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0] != "file" {
 		t.Fatalf("List = %v, %v", list, err)
 	}
-	if err := Remove(dir); err != nil {
-		t.Fatalf("Remove: %v", err)
+	if err := RemoveAll(dir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
 	}
-	if err := Exists(dir); err == nil {
-		t.Fatal("Exists returned nil after Remove")
+	if Exists(dir) {
+		t.Fatal("Exists returned true after RemoveAll")
 	}
 }
