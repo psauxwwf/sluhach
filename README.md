@@ -27,17 +27,32 @@ background service that keeps a model warm in memory.
 
 ## Dependencies and build
 
-Build requirements (Fedora example):
+Build requirements for the standard build using the prebuilt transcribe.cpp
+libraries (Fedora example):
 
 ```bash
-sudo dnf install golang gcc gcc-c++ cmake pkgconf-pkg-config portaudio-devel \
-    vulkan-loader-devel vulkan-headers spirv-headers-devel glslc vulkan-tools \
-    wget unzip curl binutils
+sudo dnf install golang gcc pkgconf-pkg-config portaudio-devel binutils \
+    curl tar
 ```
 
-`vulkan-tools` is optional and only useful for checking the Vulkan setup;
-in `auto` mode transcribe.cpp still falls back to its CPU backend when Vulkan
+`task transcribe:native` downloads the prebuilt shared libraries, so no C++
+compiler, CMake, or Vulkan development packages are required. `gcc` builds the
+cgo wrappers, `pkgconf-pkg-config` and `portaudio-devel` provide the PortAudio
+headers and linker metadata, `binutils` provides `strip`/`objcopy`, and
+`curl`/`tar` download and unpack the libraries.
+
+For Vulkan/GPU execution at runtime install `vulkan-loader` and the GPU driver;
+`vulkan-tools` is optional and only useful for checking the Vulkan setup.
+In `auto` mode transcribe.cpp still falls back to its CPU backend when Vulkan
 is unavailable.
+
+To build transcribe.cpp from source instead (`task transcribe:lib`),
+additionally install CMake and the C++/Vulkan toolchain (Fedora example):
+
+```bash
+sudo dnf install cmake gcc-c++ vulkan-loader-devel vulkan-headers \
+    spirv-headers-devel glslc
+```
 
 Versions are pinned where possible: transcribe.cpp `0.6.0`, Go 1.26 in `go.mod`
 (the local toolchain may be newer). The public transcribe.cpp headers are
