@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"sluhach/internal/typing"
 	"sluhach/pkg/models"
 	"sluhach/pkg/transcribe"
 )
@@ -44,6 +45,7 @@ func TestDefaultConfigYAMLMatchesDefaults(t *testing.T) {
 		Sources:    map[string]string{},
 		Language:   "ru",
 		Wait:       5,
+		Typing:     typing.Config{Enabled: true, Backend: typing.BackendPortal},
 		Pactl: Pactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -86,6 +88,7 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -109,6 +112,7 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -131,6 +135,7 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -153,6 +158,7 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -175,6 +181,7 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -215,6 +222,7 @@ service:
 				Backend:  transcribe.BackendVulkan,
 				Language: "en-us",
 				Wait:     8,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Input:    "headset",
 				Sources: map[string]string{
 					"laptop":  "Starship/Matisse Analog",
@@ -242,6 +250,7 @@ service:
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     5,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         false,
 					Command:         "pactl",
@@ -280,6 +289,7 @@ service:
 				Language: "auto",
 				Input:    "laptop",
 				Wait:     7,
+				Typing:   typing.Config{Enabled: true, Backend: typing.BackendPortal},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",

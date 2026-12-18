@@ -43,6 +43,9 @@ type RecognizeOptions struct {
 	// lets the model detect or use its default language. A hint that the
 	// model does not support falls back to automatic handling.
 	Language string
+	// PhraseSilence is the pause length that ends a phrase in live
+	// recognition. Zero selects the default of 600 milliseconds.
+	PhraseSilence time.Duration
 }
 
 // Recognizer recognizes speech using transcribe.cpp models from a local

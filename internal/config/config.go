@@ -15,6 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"sluhach/internal/typing"
 	"sluhach/pkg/fs"
 	"sluhach/pkg/models"
 	"sluhach/pkg/transcribe"
@@ -41,6 +42,7 @@ const (
 	modelEnv       = "SLUHACH_MODEL"
 	waitEnv        = "SLUHACH_WAIT"
 	idleTimeoutEnv = "SLUHACH_IDLE_TIMEOUT"
+	typingEnv      = "SLUHACH_TYPING"
 )
 
 const defaultConfigYAML = `# sluhach configuration file.
@@ -60,6 +62,14 @@ input: ""
 sources: {}
 #  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
 #  headset: "Nothing Ear (3)"
+
+# Live dictation: type recognized phrases into the focused window.
+typing:
+  enabled: true
+  # "portal" (default, embedded gjs helper) or "command" (custom helper).
+  backend: portal
+  # Helper program for the command backend. Empty uses the embedded helper.
+  command: ""
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -122,6 +132,9 @@ type Config struct {
 	// Wait is the default number of seconds of silence before recording
 	// stops.
 	Wait int
+	// Typing configures live dictation: typing recognized text into the
+	// window that has keyboard focus.
+	Typing typing.Config
 	// Pactl configures PulseAudio/PipeWire integration.
 	Pactl Pactl
 	// Service configures the background service.
@@ -136,8 +149,15 @@ type fileConfig struct {
 	Wait     int               `yaml:"wait"`
 	Input    string            `yaml:"input"`
 	Sources  map[string]string `yaml:"sources"`
+	Typing   fileTyping        `yaml:"typing"`
 	Pactl    filePactl         `yaml:"pactl"`
 	Service  fileService       `yaml:"service"`
+}
+
+type fileTyping struct {
+	Enabled bool   `yaml:"enabled"`
+	Backend string `yaml:"backend"`
+	Command string `yaml:"command"`
 }
 
 type filePactl struct {
@@ -162,6 +182,10 @@ func defaultFileConfig() fileConfig {
 		Language: DefaultLanguage,
 		Wait:     DefaultWait,
 		Sources:  map[string]string{},
+		Typing: fileTyping{
+			Enabled: true,
+			Backend: typing.BackendPortal,
+		},
 		Pactl: filePactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -312,6 +336,13 @@ func applyEnv(raw *fileConfig, lookup func(string) string) error {
 	if value := strings.TrimSpace(lookup(idleTimeoutEnv)); value != "" {
 		raw.Service.IdleTimeout = value
 	}
+	if value := strings.TrimSpace(lookup(typingEnv)); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", typingEnv, err)
+		}
+		raw.Typing.Enabled = enabled
+	}
 	return nil
 }
 
@@ -366,6 +397,10 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 	if err != nil {
 		return Config{}, fmt.Errorf("service.runtime_dir: %w", err)
 	}
+	typingCfg, err := resolveTyping(raw.Typing)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		ConfigPath: path,
 		ModelDir:   modelDir,
@@ -375,6 +410,7 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 		Sources:    sources,
 		Language:   language,
 		Wait:       raw.Wait,
+		Typing:     typingCfg,
 		Pactl:      pactl,
 		Service: Service{
 			RuntimeDir:  runtimeDir,
@@ -439,6 +475,23 @@ func resolvePactl(raw filePactl) (Pactl, error) {
 		}
 	}
 	return pactl, nil
+}
+
+func resolveTyping(raw fileTyping) (typing.Config, error) {
+	cfg := typing.Config{
+		Enabled: raw.Enabled,
+		Backend: strings.TrimSpace(raw.Backend),
+		Command: strings.TrimSpace(raw.Command),
+	}
+	switch cfg.Backend {
+	case "":
+		cfg.Backend = typing.BackendPortal
+	case typing.BackendPortal, typing.BackendCommand:
+	default:
+		return typing.Config{}, fmt.Errorf("typing.backend must be %q or %q: %q",
+			typing.BackendPortal, typing.BackendCommand, raw.Backend)
+	}
+	return cfg, nil
 }
 
 func normalizeList(values []string) []string {

@@ -13,6 +13,7 @@ import (
 	"sluhach/internal/config"
 	"sluhach/internal/recordctl"
 	"sluhach/internal/service"
+	"sluhach/internal/typing"
 	"sluhach/pkg/clipboard"
 	"sluhach/pkg/models"
 	"sluhach/pkg/stt"
@@ -26,6 +27,7 @@ const (
 	recordStopped = "stopping recording"
 	copiedToClip  = "text copied to clipboard"
 	listen        = "listening"
+	typingNotice  = "typing is not available; recognized text will be copied to the clipboard"
 
 	serviceStopRetryInterval = 25 * time.Millisecond
 )
@@ -38,6 +40,20 @@ type Recognizer interface {
 	// selects the default input device. Language is a speech language hint;
 	// empty or "auto" selects automatic language handling.
 	Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string) (string, error)
+	// StartLive is like Start but recognizes speech phrase by phrase and
+	// sends each finished phrase to sink as soon as it becomes available.
+	StartLive(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string, sink stt.SegmentSink) (string, error)
+}
+
+// Typist sends recognized text to the window that currently has keyboard
+// focus.
+type Typist interface {
+	// Start establishes the typing session before the first segment.
+	Start(ctx context.Context) error
+	// Type sends one recognized text segment.
+	Type(text string) error
+	// Close finishes the session and releases the typing helper.
+	Close() error
 }
 
 // ModelManager manages local and remote speech recognition models.
@@ -105,6 +121,12 @@ type Deps struct {
 	// IdleTimeout is the default service idle timeout. Zero uses
 	// config.DefaultIdleTimeout.
 	IdleTimeout time.Duration
+	// Typing configures live dictation: typing recognized text into the
+	// window that has keyboard focus.
+	Typing typing.Config
+	// Typist optionally replaces the default typing client. Nil uses the
+	// client built from Typing.
+	Typist Typist
 	// PrepareInput optionally prepares the selected input before recording
 	// (for example, switching a Bluetooth card to a profile with a
 	// microphone) and returns a cleanup that restores the previous state.
@@ -125,6 +147,7 @@ type recognizeConfig struct {
 	Model           string
 	Wait            int
 	NoPaste         bool
+	Type            bool
 	ModelChanged    bool
 	Backend         transcribe.Backend
 	Input           string
@@ -230,6 +253,7 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 		model      string
 		wait       int
 		noPaste    bool
+		typeOn     bool
 		input      string
 		listInputs bool
 		language   string
@@ -300,6 +324,7 @@ Examples:
 				Model:           model,
 				Wait:            wait,
 				NoPaste:         noPaste,
+				Type:            typeOn,
 				ModelChanged:    c.Flags().Changed("model"),
 				Backend:         cmd.backend(),
 				Input:           input,
@@ -312,6 +337,7 @@ Examples:
 	recognize.Flags().StringVarP(&model, "model", "m", cmd.deps.Model, "model name from the catalog or path to a .gguf file/directory")
 	recognize.Flags().IntVarP(&wait, "wait", "w", cmd.deps.Wait, "Seconds of silence before stop")
 	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
+	recognize.Flags().BoolVarP(&typeOn, "type", "t", cmd.deps.Typing.Enabled, "type recognized text into the focused window (live dictation)")
 	recognize.Flags().StringVarP(&input, "input", "i", cmd.deps.Input, "microphone input device index, name or source alias (empty uses the default device)")
 	recognize.Flags().StringVarP(&language, "language", "l", cmd.deps.Language, "speech language code (\"auto\" autodetects)")
 	recognize.Flags().BoolVar(&listInputs, "list-inputs", false, "list available input devices and exit")
@@ -331,7 +357,9 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 
 	useService := false
 	var serviceOptions service.Options
-	if cmd.deps.Service != nil {
+	// Live dictation does not use the background service: the daemon protocol
+	// returns a single finished text and cannot stream recognized segments.
+	if cmd.deps.Service != nil && !cfg.Type {
 		if reply, err := cmd.deps.Service.Info(ctx); err == nil {
 			useService = true
 			serviceOptions = reply.Options
@@ -444,10 +472,16 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 		stopWatch := context.AfterFunc(ctx, func() {
 			cancelRun(stt.ErrStopRequested)
 		})
-		out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
-			return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, cfg.Backend, input, language)
-		})
+		var liveErr error
+		if cfg.Type {
+			out, liveErr = cmd.runRecognizeLive(recordCtx, cfg, input, language, output)
+		} else {
+			out, err = cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
+				return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, cfg.Backend, input, language)
+			})
+		}
 		stopWatch()
+		err = errors.Join(err, liveErr)
 		if err != nil {
 			if out == "" {
 				return fmt.Errorf("recognize: %w", err)
@@ -523,6 +557,68 @@ func (cmd *command) recognizePrepared(
 		}
 	}()
 	return recognize()
+}
+
+// runRecognizeLive records and recognizes speech in live mode: every finished
+// phrase is printed to the terminal and typed into the window that has
+// keyboard focus as soon as it is recognized. When typing is disabled or the
+// typing session fails, the command falls back to batch recognition with
+// clipboard delivery so the user still gets the text.
+func (cmd *command) runRecognizeLive(ctx context.Context, cfg recognizeConfig, input, language string, output io.Writer) (string, error) {
+	typist := cmd.deps.Typist
+	if typist == nil {
+		typist = typing.New(cmd.deps.Typing)
+	}
+	if err := typist.Start(ctx); err != nil {
+		if _, werr := fmt.Fprintln(output, typingNotice); werr != nil {
+			return "", fmt.Errorf("write output: %w", werr)
+		}
+		return cmd.recognizePrepared(ctx, input, func() (string, error) {
+			return cmd.deps.Recognizer.Start(ctx, cfg.Model, cfg.Wait, cfg.Backend, input, language)
+		})
+	}
+
+	var (
+		texts  []string
+		failed bool
+	)
+	sink := func(text string) {
+		if text = strings.TrimSpace(text); text == "" {
+			return
+		}
+		if _, err := fmt.Fprintln(output, text); err != nil {
+			// A failed write must not abort the dictation session: the
+			// remaining segments are still typed into the focused window.
+			failed = true
+		}
+		texts = append(texts, text)
+		if failed {
+			return
+		}
+		if err := typist.Type(text); err != nil {
+			failed = true
+		}
+	}
+
+	out, err := cmd.deps.Recognizer.StartLive(ctx, cfg.Model, cfg.Wait, cfg.Backend, input, language, sink)
+	if err != nil {
+		failed = true
+	}
+	if closeErr := typist.Close(); closeErr != nil {
+		failed = true
+		err = errors.Join(err, closeErr)
+	}
+	if !failed {
+		// Successful live typing: every phrase is already in the focused
+		// window, so skip both the final print and the clipboard copy.
+		return "", nil
+	}
+	if out == "" {
+		return "", fmt.Errorf("recognize: %w", err)
+	}
+	// Typing broke mid-session: the recognized text is delivered through the
+	// shared output tail (print + clipboard) below, without re-recording.
+	return out, err
 }
 
 func (cmd *command) runListInputs(output io.Writer) error {

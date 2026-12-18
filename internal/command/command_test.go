@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sluhach/internal/service"
+	"sluhach/internal/typing"
 	"sluhach/pkg/models"
 	"sluhach/pkg/stt"
 	"sluhach/pkg/transcribe"
@@ -29,6 +30,10 @@ type fakeRecognizer struct {
 	backend  transcribe.Backend
 	input    string
 	language string
+	// liveSegments, when not nil, is replayed through the sink by StartLive.
+	liveSegments []string
+	// liveErr is returned by StartLive together with the recognized segments.
+	liveErr error
 }
 
 func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string) (string, error) {
@@ -52,6 +57,32 @@ func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, back
 		return "", ctx.Err()
 	}
 	return f.text, f.err
+}
+
+func (f *fakeRecognizer) StartLive(ctx context.Context, model string, wait int, backend transcribe.Backend, input string, language string, sink stt.SegmentSink) (string, error) {
+	f.called = true
+	f.model = model
+	f.wait = wait
+	f.backend = backend
+	f.input = input
+	f.language = language
+	if f.calledCh != nil {
+		select {
+		case f.calledCh <- struct{}{}:
+		default:
+		}
+	}
+	if len(f.liveSegments) == 0 {
+		if f.block {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return f.text, f.err
+	}
+	for _, segment := range f.liveSegments {
+		sink(segment)
+	}
+	return strings.Join(f.liveSegments, " "), f.liveErr
 }
 
 type fakeManager struct {
@@ -542,6 +573,155 @@ func TestRecognizeInputSelection(t *testing.T) {
 		}
 		if td.rec.input != "Starship Analog" {
 			t.Fatalf("recognizer input = %q, want Starship Analog", td.rec.input)
+		}
+	})
+}
+
+// fakeTypist records the live dictation calls made through Deps.Typist.
+type fakeTypist struct {
+	startErr error
+	typeErr  error
+	closeErr error
+	started  bool
+	typed    []string
+	closed   bool
+}
+
+func (f *fakeTypist) Start(context.Context) error {
+	if f.startErr != nil {
+		return f.startErr
+	}
+	f.started = true
+	return nil
+}
+
+func (f *fakeTypist) Type(text string) error {
+	if f.typeErr != nil {
+		return f.typeErr
+	}
+	f.typed = append(f.typed, text)
+	return nil
+}
+
+func (f *fakeTypist) Close() error {
+	f.closed = true
+	return f.closeErr
+}
+
+func TestRecognizeTypeLive(t *testing.T) {
+	t.Run("config default enables live mode", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Typing = typing.Config{Enabled: true}
+		td.deps.Typist = &fakeTypist{}
+		td.rec.liveSegments = []string{"раз", "два"}
+
+		out, err := execute(t, td.deps, "recognize")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.rec.called {
+			t.Fatal("recognizer not called")
+		}
+		if strings.Contains(out, typingNotice) {
+			t.Fatalf("unexpected typing notice:\n%s", out)
+		}
+		for _, segment := range td.rec.liveSegments {
+			if !strings.Contains(out, segment) {
+				t.Fatalf("output missing segment %q:\n%s", segment, out)
+			}
+		}
+		if len(td.copied) != 0 {
+			t.Fatalf("copied = %v, want empty on successful typing", td.copied)
+		}
+	})
+
+	t.Run("flag enables live mode", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typist = &fakeTypist{}
+		td.rec.liveSegments = []string{"первая фраза", "вторая фраза"}
+		td.svc.infoErr = nil
+		td.svc.recognizeText = "service text"
+
+		out, err := execute(t, td.deps, "recognize", "--type")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if td.svc.recognizeCalled {
+			t.Fatal("service.Recognize called while typing")
+		}
+		for _, segment := range td.rec.liveSegments {
+			if !strings.Contains(out, segment) {
+				t.Fatalf("output missing segment %q:\n%s", segment, out)
+			}
+		}
+		if strings.Contains(out, "service text") {
+			t.Fatalf("output must not contain batch text:\n%s", out)
+		}
+		if len(td.copied) != 0 {
+			t.Fatalf("copied = %v, want empty on successful typing", td.copied)
+		}
+	})
+
+	t.Run("explicit false disables live mode", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typist = &fakeTypist{}
+		td.rec.text = "batch text"
+		td.svc.infoErr = nil
+		td.svc.recognizeText = "service text"
+
+		out, err := execute(t, td.deps, "recognize", "--type=false")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !td.svc.recognizeCalled {
+			t.Fatal("service.Recognize not called with --type=false")
+		}
+		if !strings.Contains(out, "service text") {
+			t.Fatalf("output missing batch text:\n%s", out)
+		}
+		if strings.Contains(out, typingNotice) {
+			t.Fatalf("unexpected typing notice:\n%s", out)
+		}
+	})
+
+	t.Run("fallback when typing is unavailable", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typist = &fakeTypist{startErr: errors.New("portal is not available")}
+		td.rec.text = "batch text"
+
+		out, err := execute(t, td.deps, "recognize", "--type")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !strings.Contains(out, typingNotice) {
+			t.Fatalf("output missing typing notice:\n%s", out)
+		}
+		if !strings.Contains(out, "batch text") {
+			t.Fatalf("output missing batch text:\n%s", out)
+		}
+		if len(td.copied) != 1 || td.copied[0] != "batch text" {
+			t.Fatalf("copied = %v, want [batch text]", td.copied)
+		}
+	})
+
+	t.Run("fallback when typing breaks mid-session", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typist = &fakeTypist{typeErr: errors.New("keyboard is gone")}
+		td.rec.liveSegments = []string{"первая фраза"}
+
+		out, err := execute(t, td.deps, "recognize", "--type")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !strings.Contains(out, "первая фраза") {
+			t.Fatalf("output missing segment:\n%s", out)
+		}
+		if len(td.copied) != 1 || td.copied[0] != "первая фраза" {
+			t.Fatalf("copied = %v, want [первая фраза]", td.copied)
 		}
 	})
 }

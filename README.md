@@ -14,6 +14,8 @@ downloadable models and a background service that keeps a model warm in memory.
 
 - Record from the default microphone or an explicitly selected input device and
   convert speech to text
+- Live dictation: recognized phrases are printed as they are recognized and
+  typed into the window that currently has keyboard focus (`--type`)
 - YAML configuration in `~/.config/sluhach/sluhach.yaml` for microphone
   sources, language, backend, `pactl` integration and service settings
 - Automatic Bluetooth profile switching when recording from a Bluetooth headset
@@ -167,6 +169,14 @@ sources: {}
 #  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
 #  headset: "Nothing Ear (3)"
 
+# Live dictation: type recognized phrases into the focused window.
+typing:
+  enabled: true
+  # "portal" (default, embedded gjs helper) or "command" (custom helper).
+  backend: portal
+  # Helper program for the command backend. Empty uses the embedded helper.
+  command: ""
+
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
   enabled: true
@@ -207,6 +217,13 @@ Fields:
   `sluhach recognize --list-inputs` to see available devices.
 - `sources` – map of short source names to PortAudio device indices or names.
   Any source name can be used as `input` or with `--input NAME`.
+- `typing.enabled` – enable live dictation: type recognized phrases into the
+  window that has keyboard focus (`true` by default). When typing is
+  unavailable, the recognized text is copied to the clipboard instead.
+- `typing.backend` – typing backend: `portal` (default, embedded gjs helper
+  over xdg-desktop-portal RemoteDesktop) or `command` (custom helper program).
+- `typing.command` – helper program for the `command` backend. Empty uses the
+  embedded helper.
 - `pactl.enabled` – enable or disable all `pactl` calls (`true` by default).
   When disabled, Bluetooth profile switching is skipped.
 - `pactl.command` – `pactl` executable name or path. Default: `pactl`.
@@ -234,6 +251,7 @@ file; CLI flags take precedence over both):
 - `SLUHACH_INPUT` – default microphone input device or source alias.
 - `SLUHACH_LANGUAGE` – speech recognition language hint.
 - `SLUHACH_WAIT` – default silence wait in seconds.
+- `SLUHACH_TYPE` – enable or disable live dictation (`true` by default).
 - `SLUHACH_IDLE_TIMEOUT` – service idle timeout.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
@@ -272,7 +290,10 @@ The main functionality is exposed via three top‑level commands:
 ## `recognize` – record and recognize speech
 
 The `recognize` command records from the default or selected microphone and
-recognizes speech in batch mode using a selected GGUF model.
+recognizes speech in live mode: each recognized phrase is printed and typed
+into the window that has keyboard focus as soon as it is recognized. With
+`--type=false` the command falls back to batch recognition and delivers the
+full text through the terminal and the clipboard.
 
 By default it:
 
@@ -282,6 +303,9 @@ By default it:
   system default input device when empty
 - Recognizes speech in the configured language (default: `ru`; use
   `--language auto` to autodetect)
+- Types each recognized phrase into the window that currently has keyboard
+  focus while you dictate (live dictation, `--type`). When typing is
+  unavailable, the recognized text is copied to the clipboard instead
 - Stops recording after several seconds of silence (configurable with `wait` or
   `--wait`)
 - Stops recording early when `sluhach recognize` is run again while recording,
@@ -297,10 +321,18 @@ Aliases:
 
 ### Examples
 
-Record from the microphone, recognize speech and copy text to the clipboard:
+Record from the microphone and type recognized phrases into the focused
+window (live dictation is enabled by default):
 
 ```bash
 sluhach recognize
+```
+
+Disable live dictation and deliver the full recognized text through the
+terminal and the clipboard:
+
+```bash
+sluhach recognize --type=false
 ```
 
 Use the Russian GigaAM model from the catalog:
@@ -395,6 +427,10 @@ before the command exits.
 - `-l, --language string` – speech language hint (short code such as `ru` or
   `en`; `auto` autodetects). Default: configured `language` (`ru`). An
   unsupported hint falls back to the model's default/autodetection
+- `-t, --type` – live dictation: print each recognized phrase and type it into
+  the window that has keyboard focus. Default: configured `typing.enabled`
+  (`true`); pass `--type=false` to disable. When typing is unavailable, the
+  recognized text is copied to the clipboard instead
 - `--list-inputs` – list available input devices with PortAudio indices, host
   APIs and names, then exit
 - `--no-paste` – do not copy recognized text to the clipboard
