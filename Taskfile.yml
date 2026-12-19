@@ -75,7 +75,7 @@ tasks:
         docker compose -f docker-compose.build.yaml up
         --build --force-recreate --exit-code-from build build
 
-  build:internal:
+  build:go:
     desc: Build the sluhach binary using local dependencies
     dir: "{{.ROOT_DIR}}"
     env:

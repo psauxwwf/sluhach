@@ -272,32 +272,32 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"sluhach", "recognize", "models", "service", "--cpu-only", "sluhach.yaml", "transcribe.cpp"},
+			want: []string{"Simple speech-to-text tool", "recognize", "models", "service", "--cpu-only"},
 		},
 		{
 			name: "recognize",
 			args: []string{"recognize", "--help"},
-			want: []string{"--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "--language", "sluhach.yaml", "Ctrl+C", models.DefaultModel},
+			want: []string{"Recognize speech", "--model", "--wait", "--no-paste", "--cpu-only", "--input", "--list-inputs", "--language", models.DefaultModel},
 		},
 		{
 			name: "models",
 			args: []string{"models", "--help"},
-			want: []string{"list", "load", "remove", "available", "GGUF"},
+			want: []string{"Manage models", "list", "load", "remove", "available"},
 		},
 		{
 			name: "models list",
 			args: []string{"models", "list", "--help"},
-			want: []string{"List models that are already downloaded"},
+			want: []string{"List installed models"},
 		},
 		{
 			name: "models load",
 			args: []string{"models", "load", "--help"},
-			want: []string{"load", "[name]", "SHA-256"},
+			want: []string{"load [name]", "Download a model"},
 		},
 		{
 			name: "service",
 			args: []string{"service", "--help"},
-			want: []string{"--model", "--idle-timeout", "--input", "--language", "sluhach.yaml", "start", "stop", "restart"},
+			want: []string{"Manage the background service", "--model", "--idle-timeout", "--input", "--language", "start", "stop", "restart"},
 		},
 		{
 			name: "service start",
