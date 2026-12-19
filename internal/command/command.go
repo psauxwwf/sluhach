@@ -177,47 +177,15 @@ func (cmd *command) backend() transcribe.Backend {
 
 func (cmd *command) rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "sluhach",
-		Short: "Simple speech-to-text tool",
-		Long: `sluhach is a simple speech-to-text CLI tool based on transcribe.cpp.
-
-It can:
-  - record audio from the default or a selected microphone
-  - recognize speech in batch using locally installed GGUF models
-  - copy recognized text to the clipboard
-
-Configuration is read from ~/.config/sluhach/sluhach.yaml (or
-$XDG_CONFIG_HOME/sluhach/sluhach.yaml, or $SLUHACH_CONFIG). Select the
-microphone with --input or the config "input"/"sources" settings, the
-recognition language with --language (default from config; ru by default), and
-the transcribe.cpp compute backend with the config "backend" setting (auto,
-cpu, vulkan, cuda, metal; default: auto) or force CPU with --cpu-only. When
-recording from a Bluetooth headset in A2DP mode, sluhach automatically switches
-it to a headset profile with a microphone and restores the previous profile
-afterwards unless pactl integration is disabled in the config.
-
-Models are GGUF files from the handy-computer catalog on Hugging Face.
-
-Main commands:
-  sluhach recognize
-      Record from microphone and recognize speech.
-
-  sluhach models ...
-      Manage GGUF speech recognition models (list, load, remove, available).
-
-  sluhach service ...
-      Manage the background warm-model service.`,
-		Example: `  sluhach recognize
-  sluhach recognize -m gigaam-v3-e2e-rnnt
-  sluhach models load whisper-small
-  sluhach models available
-  sluhach service start`,
+		Use:               "sluhach",
+		Short:             "Simple speech-to-text tool",
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, _ []string) error { return c.Help() },
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
+	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.PersistentFlags().BoolVar(&cmd.cpuOnly, "cpu-only", false, "force the CPU backend (overrides the configured backend)")
 	root.AddCommand(cmd.recognizeCmd())
 	root.AddCommand(cmd.modelsCmd())
@@ -238,60 +206,7 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 		Use:     "recognize",
 		Aliases: []string{"reco", "r"},
 		Short:   "Recognize speech",
-		Long: `Records speech from the microphone and recognizes it with transcribe.cpp
-in batch mode using the selected GGUF model.
-
-Configuration is read from ~/.config/sluhach/sluhach.yaml. By default:
-  - uses the "` + cmd.deps.Model + `" model
-  - records from the configured input device or source alias (or the system
-    default input device when empty)
-  - recognizes speech in the configured language (default: ` + cmd.deps.Language + `;
-    use "auto" to autodetect)
-  - stops recording after several seconds of silence (see the --wait flag)
-  - prints the recognized text to the terminal and copies it to the clipboard
-
-Select another microphone with --input (device index, name, or a source alias
-from the config; use --list-inputs to see available devices). For a Bluetooth
-headset in A2DP mode, the card is switched to a headset profile with a
-microphone before recording and restored afterwards unless pactl integration
-is disabled in the config. Selecting a non-Bluetooth microphone (for example
-the built-in laptop mic) keeps A2DP stereo playback intact.
-
-Run "sluhach recognize" again while it is recording to stop recording early
-and recognize the audio captured so far. This also works with a keyboard
-shortcut bound to the command. Pressing Ctrl+C while recording also stops
-capture and recognizes the audio captured so far before exiting.
-
-The -m flag accepts a model name from the catalog (for example
-parakeet-tdt-0.6b-v3, whisper-small, gigaam-v3-e2e-rnnt) or a path to a
-.gguf file or directory.
-
-Examples:
-  sluhach recognize
-      Record from microphone, recognize and copy the text.
-
-  sluhach recognize -m gigaam-v3-e2e-rnnt
-      Use the Russian GigaAM model from the catalog.
-
-  sluhach recognize -m ./models/custom.gguf -w 8
-      Use a custom GGUF file and wait up to 8 seconds of silence.
-
-  sluhach recognize --no-paste
-      Do not copy the result to the clipboard, only print it to the terminal.
-
-  sluhach recognize --input "Starship/Matisse HD Audio Controller Analog Stereo"
-      Record from the built-in microphone and keep Bluetooth A2DP stereo.
-
-  sluhach recognize --list-inputs
-      List available input devices with indices and host APIs.
-
-  sluhach recognize --cpu-only
-      Force the CPU backend for in-process recognition.`,
-		Example: `  sluhach recognize
-  sluhach recognize -m gigaam-v3-e2e-rnnt
-  sluhach recognize -m whisper-small -w 8
-  sluhach recognize --no-paste`,
-		Args: cobra.NoArgs,
+		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if listInputs {
 				return cmd.runListInputs(c.OutOrStdout())
@@ -572,39 +487,15 @@ func (cmd *command) modelsCmd() *cobra.Command {
 		Use:     "models",
 		Aliases: []string{"m"},
 		Short:   "Manage models",
-		Long: `Manage GGUF speech recognition models for transcribe.cpp.
-
-  sluhach models list
-      Show installed catalog and custom models in the local models directory.
-
-  sluhach models load [name]
-      Download a catalog GGUF model from Hugging Face (with mirror fallback and
-      SHA-256 verification) into the models directory.
-
-  sluhach models remove [name]
-      Remove a locally installed model from the models directory.
-
-  sluhach models available
-      Show the built-in offline catalog of models available for download.`,
-		Example: `  sluhach models list
-  sluhach models load whisper-small
-  sluhach models remove whisper-small
-  sluhach models available`,
-		Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
+		Args:    cobra.NoArgs,
+		RunE:    func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 
 	models.AddCommand([]*cobra.Command{
 		{
 			Use:   "list",
 			Short: "List installed models",
-			Long: `List models that are already downloaded and available locally.
-
-This command inspects the models directory and prints installed catalog models
-and custom GGUF models. Supported layouts are <model-dir>/<name>/<file>.gguf
-and flat <model-dir>/<file>.gguf.`,
-			Example: "  sluhach models list",
-			Args:    cobra.NoArgs,
+			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
 				return cmd.runList(c.Context(), c.OutOrStdout())
 			},
@@ -612,16 +503,7 @@ and flat <model-dir>/<file>.gguf.`,
 		{
 			Use:   "load [name]",
 			Short: "Download a model",
-			Long: `Download a GGUF catalog model by name from Hugging Face.
-
-The model is fetched from huggingface.co/handy-computer with a mirror fallback,
-verified against the pinned SHA-256 checksum and installed as
-<model-dir>/<name>/<file>.gguf. A local Hugging Face cache entry is reused when
-present. If the model is already installed with a valid checksum, the command
-succeeds without downloading again.`,
-			Args: cobra.ExactArgs(1),
-			Example: `  sluhach models load whisper-small
-  sluhach models load gigaam-v3-e2e-rnnt`,
+			Args:  cobra.ExactArgs(1),
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runLoad(c.Context(), args[0], c.OutOrStdout())
 			},
@@ -629,11 +511,7 @@ succeeds without downloading again.`,
 		{
 			Use:   "remove [name]",
 			Short: "Remove a model",
-			Long: `Remove a previously downloaded model from the local models directory.
-
-This does not affect any remote resources, only local files are deleted.`,
-			Args:    cobra.ExactArgs(1),
-			Example: "  sluhach models remove whisper-small",
+			Args:  cobra.ExactArgs(1),
 			RunE: func(c *cobra.Command, args []string) error {
 				return cmd.runRemove(c.Context(), args[0])
 			},
@@ -642,11 +520,6 @@ This does not affect any remote resources, only local files are deleted.`,
 			Use:     "available",
 			Aliases: []string{"avail"},
 			Short:   "List models available for download",
-			Long: `Show models that are available for download from the built-in offline catalog.
-
-The catalog is embedded in sluhach and requires no network access. It includes
-language, name, size and a short description for each GGUF model.`,
-			Example: "  sluhach models available",
 			Args:    cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
 				return cmd.runAvailable(c.Context(), c.OutOrStdout())

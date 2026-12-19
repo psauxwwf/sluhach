@@ -31,23 +31,8 @@ func (cmd *command) serviceCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "service",
 		Short: "Manage the background service",
-		Long: `Manage the background service that keeps a model warm in memory.
-
-The service preloads the selected GGUF model using the configured transcribe.cpp
-backend and unloads it after the configured idle timeout. Recognitions run
-through the service while it is running and fall back to in-process recognition
-otherwise. Defaults come from ~/.config/sluhach/sluhach.yaml; flags override
-them for the service. The --input flag sets the default microphone input device
-for recognition requests, and --language sets the default recognition language.`,
-		Example: `  sluhach service start
-  sluhach service --model gigaam-v3-e2e-rnnt start
-  sluhach service --idle-timeout 30m restart
-  sluhach service --input "Nothing Ear (3)" start
-  sluhach service --language auto start
-  sluhach service --cpu-only start
-  sluhach service stop`,
-		Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
+		Args:  cobra.NoArgs,
+		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	root.PersistentFlags().StringVarP(&model, "model", "m", cmd.deps.Model, "model name from the catalog or path to a .gguf file/directory to preload")
 	root.PersistentFlags().DurationVar(&idleTimeout, "idle-timeout", cmd.deps.IdleTimeout, "unload the model after this idle period")

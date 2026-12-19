@@ -30,4 +30,4 @@ COPY --from=transcribe /build/third_party/transcribe/lib ./third_party/transcrib
 COPY . .
 RUN chmod -R a+rwX /build
 
-CMD ["task", "build:internal"]
+CMD ["task", "build:go"]
