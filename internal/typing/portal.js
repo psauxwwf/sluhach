@@ -1,186 +1,255 @@
 // sluhach live dictation helper.
 //
-// Reads recognized text segments from stdin and types them into the window
-// that currently has keyboard focus, using the xdg-desktop-portal
-// RemoteDesktop interface. The protocol is line based: every stdin line is
-// "t <base64>", where the base64 payload is a UTF-8 text segment.
-//
-// The helper does not print anything on success. On errors it writes a line
-// to stderr and exits with a non-zero status.
+// Reads recognized text segments from stdin and pastes them into the focused
+// window through the xdg-desktop-portal RemoteDesktop interface. Every stdin
+// line is "t <base64>", where the payload is a UTF-8 text segment. Errors are
+// written to stderr and terminate the helper with a non-zero status.
 
-const { Gio, GLib } = imports.gi;
+const { Gio, GioUnix, GLib } = imports.gi;
+const System = imports.system;
 
-const BUS_NAME = 'org.freedesktop.portal.Desktop';
-const BUS_PATH = '/org/freedesktop/portal/desktop';
-const IFACE = 'org.freedesktop.portal.RemoteDesktop';
+const PORTAL_BUS = 'org.freedesktop.portal.Desktop';
+const PORTAL_PATH = '/org/freedesktop/portal/desktop';
+const REMOTE_DESKTOP = 'org.freedesktop.portal.RemoteDesktop';
+const REQUEST = 'org.freedesktop.portal.Request';
+const SESSION = 'org.freedesktop.portal.Session';
 
-// RemoteDeviceType keyboard.
-const DEVICE_KEYBOARD = 1;
-// Minimum printable code point; everything below (except newline and tab)
-// is dropped.
-const MIN_PRINTABLE = 0x20;
-const CHAR_TAB = 9;
-const CHAR_NEWLINE = 10;
-const CHAR_CARRIAGE_RETURN = 13;
-// Special keysyms that do not follow the Unicode offset rule.
-const KEYSYM_TAB = 0xff89;
-const KEYSYM_RETURN = 0xff0d;
-// Unicode keysym offset (XKB: code points above 0xff).
-const UNICODE_KEYSYM_OFFSET = 0x01000000;
-// Empty options dictionary.
-const EMPTY_OPTIONS = new GLib.Variant('a{sv}', {});
+const KEYBOARD_DEVICE = 1;
+const KEY_PRESSED = 1;
+const KEY_RELEASED = 0;
+const KEY_LEFTCTRL = 29;
+const KEY_LEFTSHIFT = 42;
+const KEY_V = 47;
+const KEY_INTERVAL_US = 3000;
+const PASTE_DELAY_US = 20000;
+const REQUEST_TIMEOUT_MS = 30000;
 
-// Minimum delay between two key events, in milliseconds.
-const INTER_KEY_INTERVAL_MS = 3;
+// RemoteDesktop session persistence. The token is single-use; a fresh token
+// is returned by Start and written back immediately.
+const PERSIST_MODE = 2;
+const TOKEN_PATH = GLib.build_filenamev([
+    GLib.get_user_cache_dir(),
+    'sluhach',
+    'portal-restore-token',
+]);
 
-function errorExit(message, cause) {
-    if (cause !== undefined && cause !== null && cause.message) {
-        log(`sluhach: ${message}: ${cause.message}`);
-    } else {
-        log(`sluhach: ${message}`);
+function fail(message, err) {
+    log(err && err.message ? `sluhach: ${message}: ${err.message}` : `sluhach: ${message}`);
+    System.exit(1);
+}
+
+function stringFromVariant(variant) {
+    if (!variant) {
+        return '';
     }
-    GLib.exit(1);
+    if (variant.get_type_string() === 'v') {
+        variant = variant.get_variant();
+    }
+    return variant.get_type_string() === 's' ? variant.get_string()[0] : '';
 }
 
-function newStringVariant(value) {
-    return new GLib.Variant('s', value);
-}
-
-function newUint32Variant(value) {
-    return new GLib.Variant('u', value);
-}
-
-function makeProxy() {
-    return Gio.DBusProxy.new_for_bus_sync(
-        Gio.BusType.SESSION,
-        Gio.DBusProxyFlags.NONE,
-        null,
-        BUS_NAME,
-        BUS_PATH,
-        IFACE,
-        null);
-}
-
-function callVoid(proxy, method, variant) {
-    proxy.call(
-        method,
-        Gio.DBusCallFlags.NONE,
-        -1,
-        variant,
-        null);
-    variant.run_dispose();
-}
-
-function keysymsForText(text) {
-    const keysyms = [];
-    for (const ch of text) {
-        const cp = ch.codePointAt(0);
-        if (cp === CHAR_TAB) {
-            keysyms.push(KEYSYM_TAB);
-        } else if (cp === CHAR_NEWLINE || cp === CHAR_CARRIAGE_RETURN) {
-            keysyms.push(KEYSYM_RETURN);
-        } else if (cp >= MIN_PRINTABLE && cp !== 0x7f) {
-            keysyms.push(cp <= 0xff ? cp : UNICODE_KEYSYM_OFFSET + cp);
+function readToken() {
+    try {
+        const [ok, contents] = GLib.file_get_contents(TOKEN_PATH);
+        if (ok) {
+            return new TextDecoder('utf-8', { fatal: true })
+                .decode(contents)
+                .trim();
         }
+    } catch (err) {
+        // No saved token yet; the portal will show its permission dialog.
     }
-    return keysyms;
+    return '';
+}
+
+function saveToken(token) {
+    if (!token) {
+        return;
+    }
+    try {
+        GLib.mkdir_with_parents(GLib.path_get_dirname(TOKEN_PATH), 0o700);
+        GLib.file_set_contents(TOKEN_PATH, token);
+    } catch (err) {
+        log(`sluhach: cannot save portal token: ${err.message}`);
+    }
+}
+
+function copyToClipboard(text) {
+    const proc = Gio.Subprocess.new(
+        ['wl-copy'],
+        Gio.SubprocessFlags.STDIN_PIPE |
+        Gio.SubprocessFlags.STDOUT_SILENCE |
+        Gio.SubprocessFlags.STDERR_SILENCE);
+    const [ok, , stderr] = proc.communicate_utf8(text, null);
+    if (!ok) {
+        throw new Error(`wl-copy failed: ${stderr || 'unknown error'}`);
+    }
 }
 
 function main() {
-    let proxy;
+    let bus;
     try {
-        proxy = makeProxy();
-    } catch (e) {
-        errorExit('cannot connect to xdg-desktop-portal', e);
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, null);
+    } catch (err) {
+        fail('cannot connect to xdg-desktop-portal', err);
     }
 
-    let handle = '';
-    try {
-        const reply = proxy.call(
-            'org.freedesktop.portal.Session.CreateSession',
+    const pending = new Map();
+    bus.signal_subscribe(
+        PORTAL_BUS,
+        REQUEST,
+        'Response',
+        null,
+        null,
+        Gio.DBusSignalFlags.NONE,
+        (_bus, _sender, path, _iface, _signal, params) => {
+            const done = pending.get(path);
+            if (!done) {
+                return;
+            }
+            pending.delete(path);
+            done(params.get_child_value(0).get_uint32(), params.get_child_value(1));
+        });
+
+    function call(method, params, replyType) {
+        return bus.call_sync(
+            PORTAL_BUS,
+            PORTAL_PATH,
+            REMOTE_DESKTOP,
+            method,
+            params,
+            replyType,
             Gio.DBusCallFlags.NONE,
             -1,
-            new GLib.Variant('(sa{sv})', ['', EMPTY_OPTIONS]),
             null);
-        handle = reply.get_child_value(0).get_string()[0];
-        reply.run_dispose();
-    } catch (e) {
-        errorExit('cannot create portal session', e);
     }
 
+    function request(method, params) {
+        const path = call(method, params, new GLib.VariantType('(o)')).get_child_value(0).get_string()[0];
+        const loop = new GLib.MainLoop(null, false);
+        let result = null;
+        let failure = null;
+        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REQUEST_TIMEOUT_MS, () => {
+            pending.delete(path);
+            failure = new Error(`${method} timed out`);
+            loop.quit();
+            return GLib.SOURCE_REMOVE;
+        });
+        pending.set(path, (code, results) => {
+            GLib.source_remove(timer);
+            if (code === 0) {
+                result = results;
+            } else {
+                failure = new Error(`${method} failed with response code ${code}`);
+            }
+            loop.quit();
+        });
+        loop.run();
+        if (failure) {
+            throw failure;
+        }
+        return result;
+    }
+
+    const token = `sluhach_${GLib.get_monotonic_time()}_${Math.floor(Math.random() * 1e9)}`;
+    let session = '';
     try {
-        callVoid(
-            proxy,
-            'org.freedesktop.portal.Session.SelectDevices',
-            new GLib.Variant('(sua{sv})', [
-                handle,
-                0,
-                new GLib.Variant('a{sv}', {
-                    types: newUint32Variant(DEVICE_KEYBOARD),
-                }),
-            ]));
-    } catch (e) {
-        errorExit('cannot select keyboard device', e);
-    }
-
-    try {
-        callVoid(
-            proxy,
-            'org.freedesktop.portal.Session.Start',
-            new GLib.Variant('(sa{sv})', ['', EMPTY_OPTIONS]));
-    } catch (e) {
-        errorExit('cannot start portal session', e);
-    }
-
-    const stdin = new Gio.DataInputStream({
-        base_stream: new Gio.UnixInputStream({ fd: 0, close_fd: false }),
-    });
-
-    while (true) {
-        const line = stdin.read_line_utf8(null);
-        const text = line[0];
-        if (text === null) {
-            break;
+        const created = request('CreateSession', new GLib.Variant('(a{sv})', [{
+            handle_token: GLib.Variant.new_string(`${token}_create`),
+            session_handle_token: GLib.Variant.new_string(`${token}_session`),
+        }]));
+        session = stringFromVariant(created.lookup_value('session_handle', null));
+        if (!session) {
+            throw new Error('portal returned an empty session handle');
         }
 
-        const trimmed = text.trim();
-        if (trimmed === '') {
+        const selectOptions = {
+            handle_token: GLib.Variant.new_string(`${token}_select`),
+            types: GLib.Variant.new_uint32(KEYBOARD_DEVICE),
+            persist_mode: GLib.Variant.new_uint32(PERSIST_MODE),
+        };
+        const restoreToken = readToken();
+        if (restoreToken) {
+            selectOptions.restore_token = GLib.Variant.new_string(restoreToken);
+        }
+        request('SelectDevices', new GLib.Variant('(oa{sv})', [session, selectOptions]));
+        const started = request('Start', new GLib.Variant('(osa{sv})', [session, '', {
+            handle_token: GLib.Variant.new_string(`${token}_start`),
+        }]));
+        saveToken(stringFromVariant(started.lookup_value('restore_token', null)));
+    } catch (err) {
+        fail('cannot start portal session', err);
+    }
+
+    function sendKeycode(keycode, state) {
+        call('NotifyKeyboardKeycode',
+            new GLib.Variant('(oa{sv}iu)', [session, {}, keycode, state]),
+            null);
+    }
+
+    function paste() {
+        sendKeycode(KEY_LEFTCTRL, KEY_PRESSED);
+        sendKeycode(KEY_LEFTSHIFT, KEY_PRESSED);
+        sendKeycode(KEY_V, KEY_PRESSED);
+        sendKeycode(KEY_V, KEY_RELEASED);
+        sendKeycode(KEY_LEFTSHIFT, KEY_RELEASED);
+        sendKeycode(KEY_LEFTCTRL, KEY_RELEASED);
+    }
+
+    const input = new Gio.DataInputStream({
+        base_stream: new GioUnix.InputStream({ fd: 0, close_fd: false }),
+    });
+    while (true) {
+        let line;
+        try {
+            line = input.read_line_utf8(null)[0];
+        } catch (err) {
+            fail('cannot read stdin', err);
+        }
+        if (line === null) {
+            break;
+        }
+        const trimmed = line.trim();
+        if (!trimmed) {
             continue;
         }
         if (!trimmed.startsWith('t ')) {
             log('sluhach: skipping malformed protocol line');
             continue;
         }
-
-        const payload = trimmed.substring(2).trim();
-        let decoded;
+        let segment;
         try {
-            decoded = GLib.base64_decode(payload);
-        } catch (e) {
+            segment = new TextDecoder('utf-8', { fatal: true }).decode(
+                GLib.base64_decode(trimmed.slice(2).trim()));
+        } catch (err) {
             log('sluhach: cannot decode segment');
             continue;
         }
-
-        const [valid, segment] = GLib.utf8_validate(decoded, -1);
-        if (!valid) {
-            log('sluhach: segment is not valid utf-8');
-            continue;
-        }
-
         try {
-            for (const keysym of keysymsForText(segment)) {
-                callVoid(
-                    proxy,
-                    'org.freedesktop.portal.Session.NotifyKeyboardKeysym',
-                    new GLib.Variant('(suu)', [handle, 0, keysym]));
-                GLib.usleep(INTER_KEY_INTERVAL_MS * 1000);
-            }
-        } catch (e) {
-            errorExit('cannot type segment', e);
+            copyToClipboard(segment);
+            GLib.usleep(PASTE_DELAY_US);
+            paste();
+            GLib.usleep(KEY_INTERVAL_US);
+        } catch (err) {
+            fail('cannot paste segment', err);
         }
     }
 
-    GLib.exit(0);
+    try {
+        bus.call_sync(
+            PORTAL_BUS,
+            session,
+            SESSION,
+            'Close',
+            new GLib.Variant('()', []),
+            null,
+            Gio.DBusCallFlags.NONE,
+            -1,
+            null);
+    } catch (err) {
+        // Best-effort cleanup during shutdown.
+    }
+    System.exit(0);
 }
 
 main();

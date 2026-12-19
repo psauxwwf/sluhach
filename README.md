@@ -30,7 +30,10 @@ downloadable models and a background service that keeps a model warm in memory.
 - Optional copying of recognized text to the system clipboard
 - Background service that keeps a model warm in memory and unloads it after 30
   minutes of inactivity
-- Manage GGUF models (list, load/download, remove, show the built-in catalog)
+- Manage GGUF models (list, load/download, remove, clear all, show the built-in
+  catalog)
+- Clear all downloaded models and the cached xdg-desktop-portal token with
+  `sluhach clear`
 - Select the compute backend (auto by default; CPU, Vulkan, CUDA or Metal)
 
 ## Build and check
@@ -157,6 +160,17 @@ example
 `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach_cpu/`).
 The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
 
+When `sluhach` is started by a GNOME shortcut there is no terminal attached, so
+its output (`listening…`, recognized phrases, errors and so on) goes to the
+systemd user journal. To inspect what was printed during a shortcut invocation,
+use:
+
+```bash
+journalctl --user -t sluhach -n 50 --no-pager   # recent output
+journalctl --user -t sluhach -f                 # follow live output
+journalctl --user -t sluhach --since "10 minutes ago"
+```
+
 ## Configuration
 
 `sluhach` reads its runtime settings from a YAML configuration file:
@@ -172,7 +186,7 @@ model_dir: ~/.local/share/sluhach
 model: parakeet-tdt-0.6b-v3
 backend: auto
 language: ru
-wait: 5
+wait: 3
 
 # Default microphone: PortAudio index/name or a key from sources.
 # Empty selects the system default input device.
@@ -186,10 +200,6 @@ sources: {}
 # Live dictation: type recognized phrases into the focused window.
 typing:
   enabled: true
-  # "portal" (default, embedded gjs helper) or "command" (custom helper).
-  backend: portal
-  # Helper program for the command backend. Empty uses the embedded helper.
-  command: ""
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -225,7 +235,7 @@ Fields:
   to let the model detect the spoken language. If the selected model does not
   support the hinted language, the hint is ignored and the model falls back to
   its default/autodetection.
-- `wait` – default seconds of silence before recording stops. Default: `5`.
+- `wait` – default seconds of silence before recording stops. Default: `3`.
 - `input` – default microphone input device index, name or a key from
   `sources`. Empty selects the system default input device. Use
   `sluhach recognize --list-inputs` to see available devices.
@@ -234,10 +244,6 @@ Fields:
 - `typing.enabled` – enable live dictation: type recognized phrases into the
   window that has keyboard focus (`true` by default). When typing is
   unavailable, the recognized text is copied to the clipboard instead.
-- `typing.backend` – typing backend: `portal` (default, embedded gjs helper
-  over xdg-desktop-portal RemoteDesktop) or `command` (custom helper program).
-- `typing.command` – helper program for the `command` backend. Empty uses the
-  embedded helper.
 - `pactl.enabled` – enable or disable all `pactl` calls (`true` by default).
   When disabled, Bluetooth profile switching is skipped.
 - `pactl.command` – `pactl` executable name or path. Default: `pactl`.
@@ -265,7 +271,7 @@ file; CLI flags take precedence over both):
 - `SLUHACH_INPUT` – default microphone input device or source alias.
 - `SLUHACH_LANGUAGE` – speech recognition language hint.
 - `SLUHACH_WAIT` – default silence wait in seconds.
-- `SLUHACH_TYPE` – enable or disable live dictation (`true` by default).
+- `SLUHACH_TYPING` – enable or disable live dictation (`true` by default).
 - `SLUHACH_IDLE_TIMEOUT` – service idle timeout.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
@@ -292,10 +298,11 @@ Run `sluhach` without arguments to see the built‑in help:
 sluhach --help
 ```
 
-The main functionality is exposed via three top‑level commands:
+The main functionality is exposed via four top‑level commands:
 
 - `sluhach recognize` – record from the default or selected microphone and
   recognize speech
+- `sluhach clear` – remove all downloaded models and the cached portal token
 - `sluhach models` – manage GGUF speech recognition models
 - `sluhach service` – manage the background warm-model service
 
@@ -318,20 +325,16 @@ By default it:
 - Recognizes speech in the configured language (default: `ru`; use
   `--language auto` to autodetect)
 - Types each recognized phrase into the window that currently has keyboard
-  focus while you dictate (live dictation, `--type`). When typing is
-  unavailable, the recognized text is copied to the clipboard instead
+  focus while you dictate (live dictation, `--type`). On the first run the
+  xdg-desktop-portal asks for remote-control permission once; the session is
+  remembered for later runs. When typing is unavailable, the recognized text
+  is copied to the clipboard instead
 - Stops recording after several seconds of silence (configurable with `wait` or
   `--wait`)
 - Stops recording early when `sluhach recognize` is run again while recording,
   or on `Ctrl+C`, and recognizes the audio captured so far
 - Prints the recognized text to the terminal
 - Copies the recognized text to the clipboard
-
-Aliases:
-
-- `sluhach recognize` (canonical)
-- `sluhach reco`
-- `sluhach r`
 
 ### Examples
 
@@ -434,7 +437,7 @@ before the command exits.
   `.gguf` file or directory
   - Default: configured `model` (`parakeet-tdt-0.6b-v3`)
 - `-w, --wait int` – seconds of silence before recording stops
-  - Default: configured `wait` (`5`)
+  - Default: configured `wait` (`3`)
 - `-i, --input string` – microphone input device index, name, or a source alias
   from `sources` (case-insensitive exact name, or a unique substring match).
   Default: configured `input`, or the system default input device when empty
@@ -546,7 +549,14 @@ Flags (persistent for all `service` subcommands):
 
 The daemon listens on a private Unix socket in
 `<service.runtime_dir>/sluhach-<uid>/` and logs to
-`<service.runtime_dir>/sluhach-<uid>/service.log`. If the model cannot be
+`<service.runtime_dir>/sluhach-<uid>/service.log`. Follow the service log with:
+
+```bash
+tail -f /tmp/sluhach-$(id -u)/service.log
+```
+
+If `service.runtime_dir` is configured, use that path instead of `/tmp`; the
+default log directory is `/tmp/sluhach-<uid>/`. If the model cannot be
 preloaded, `start` fails and the runtime directory is cleaned up.
 
 ---
@@ -554,11 +564,6 @@ preloaded, `start` fails and the runtime directory is cleaned up.
 ## `models` – manage speech recognition models
 
 The `models` command groups subcommands for working with GGUF models.
-
-Aliases:
-
-- `sluhach models` (canonical)
-- `sluhach m`
 
 Run without subcommands to see help:
 
@@ -579,8 +584,6 @@ in the binary and requires no network access.
 ```bash
 sluhach models available
 ```
-
-The legacy alias `sluhach models avail` is also accepted.
 
 It includes five GGUF models:
 
@@ -657,6 +660,24 @@ This inspects the local models directory and prints a table with:
 
 Both catalog/directory layouts (`<model-dir>/<name>/<file>.gguf`) and flat
 custom files (`<model-dir>/<file>.gguf`) are listed.
+
+---
+
+## `clear` – remove downloaded models and cached portal token
+
+Remove all locally installed models and the cached xdg-desktop-portal
+RemoteDesktop restore token:
+
+```bash
+sluhach clear
+```
+
+The command deletes every entry in the configured `model_dir` (downloaded
+catalog models, custom GGUF files and temporary files) while keeping the
+directory itself, and removes
+`$XDG_CACHE_HOME/sluhach/portal-restore-token` (`~/.cache/sluhach/portal-restore-token`
+by default). The Hugging Face cache is not touched. After clearing, the next
+live dictation asks for remote-control permission in xdg-desktop-portal again.
 
 ---
 

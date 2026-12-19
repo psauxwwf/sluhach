@@ -26,7 +26,7 @@ const (
 	DefaultLanguage = "ru"
 	// DefaultWait is the default number of seconds of silence before
 	// recording stops.
-	DefaultWait = 5
+	DefaultWait = 3
 	// DefaultIdleTimeout is the default time after which the service unloads
 	// an idle model.
 	DefaultIdleTimeout = 30 * time.Minute
@@ -52,7 +52,7 @@ model_dir: ~/.local/share/sluhach
 model: parakeet-tdt-0.6b-v3
 backend: auto
 language: ru
-wait: 5
+wait: 3
 
 # Default microphone input: PortAudio index/name or a key from sources.
 # Empty selects the system default input device.
@@ -66,10 +66,6 @@ sources: {}
 # Live dictation: type recognized phrases into the focused window.
 typing:
   enabled: true
-  # "portal" (default, embedded gjs helper) or "command" (custom helper).
-  backend: portal
-  # Helper program for the command backend. Empty uses the embedded helper.
-  command: ""
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -155,9 +151,7 @@ type fileConfig struct {
 }
 
 type fileTyping struct {
-	Enabled bool   `yaml:"enabled"`
-	Backend string `yaml:"backend"`
-	Command string `yaml:"command"`
+	Enabled bool `yaml:"enabled"`
 }
 
 type filePactl struct {
@@ -182,10 +176,7 @@ func defaultFileConfig() fileConfig {
 		Language: DefaultLanguage,
 		Wait:     DefaultWait,
 		Sources:  map[string]string{},
-		Typing: fileTyping{
-			Enabled: true,
-			Backend: typing.BackendPortal,
-		},
+		Typing:   fileTyping{Enabled: true},
 		Pactl: filePactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -397,10 +388,7 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 	if err != nil {
 		return Config{}, fmt.Errorf("service.runtime_dir: %w", err)
 	}
-	typingCfg, err := resolveTyping(raw.Typing)
-	if err != nil {
-		return Config{}, err
-	}
+	typingCfg := resolveTyping(raw.Typing)
 	return Config{
 		ConfigPath: path,
 		ModelDir:   modelDir,
@@ -477,21 +465,8 @@ func resolvePactl(raw filePactl) (Pactl, error) {
 	return pactl, nil
 }
 
-func resolveTyping(raw fileTyping) (typing.Config, error) {
-	cfg := typing.Config{
-		Enabled: raw.Enabled,
-		Backend: strings.TrimSpace(raw.Backend),
-		Command: strings.TrimSpace(raw.Command),
-	}
-	switch cfg.Backend {
-	case "":
-		cfg.Backend = typing.BackendPortal
-	case typing.BackendPortal, typing.BackendCommand:
-	default:
-		return typing.Config{}, fmt.Errorf("typing.backend must be %q or %q: %q",
-			typing.BackendPortal, typing.BackendCommand, raw.Backend)
-	}
-	return cfg, nil
+func resolveTyping(raw fileTyping) typing.Config {
+	return typing.Config{Enabled: raw.Enabled}
 }
 
 func normalizeList(values []string) []string {

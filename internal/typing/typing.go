@@ -1,7 +1,7 @@
-// Package typing sends recognized text to the window that currently has
-// keyboard focus. The default backend runs a gjs helper that delivers text
-// through the xdg-desktop-portal RemoteDesktop interface, without installing
-// third-party packages. A custom command backend is provided as a fallback.
+// Package typing pastes recognized text into the window that currently has
+// keyboard focus. It runs an embedded gjs helper that sends a paste shortcut
+// through the xdg-desktop-portal RemoteDesktop interface and remembers the
+// portal restore token so the permission dialog is shown only once.
 package typing
 
 import (
@@ -11,21 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	// BackendPortal uses the embedded gjs helper and xdg-desktop-portal.
-	// It is the default and requires no third-party packages.
-	BackendPortal = "portal"
-	// BackendCommand runs a custom command that reads the same line protocol
-	// on stdin and types the decoded text itself.
-	BackendCommand = "command"
-
-	// gjsCommand is the interpreter used for the portal backend. It is part of
+	// gjsCommand is the interpreter used by the portal helper. It is part of
 	// the standard GNOME stack and must be discoverable on PATH.
 	gjsCommand = "gjs"
 
@@ -38,21 +33,19 @@ const (
 	segmentTimeout = 2 * time.Second
 	// helperCloseTimeout bounds the wait for the helper to drain stdin.
 	helperCloseTimeout = 3 * time.Second
+
+	// portalCacheDir and portalTokenFile must match TOKEN_PATH in portal.js.
+	portalCacheDir  = "sluhach"
+	portalTokenFile = "portal-restore-token"
 )
 
 //go:embed portal.js
 var portalScript string
 
-// Config configures live dictation typing. A zero value is valid and uses
-// the portal backend.
+// Config configures live dictation typing.
 type Config struct {
 	// Enabled turns live typing into the focused window on or off.
 	Enabled bool
-	// Backend is "portal" (default) or "command".
-	Backend string
-	// Command is the helper program for the command backend. Empty selects
-	// the embedded portal helper.
-	Command string
 }
 
 // Typist sends recognized text to the focused window.
@@ -79,12 +72,32 @@ type Client struct {
 	broken bool
 }
 
-// New returns a Typist for cfg. A zero Config uses the portal backend.
+// New returns a Typist for cfg.
 func New(cfg Config) *Client {
-	if cfg.Backend == "" {
-		cfg.Backend = BackendPortal
-	}
 	return &Client{cfg: cfg}
+}
+
+// RestoreTokenPath returns the path of the cached xdg-desktop-portal
+// RemoteDesktop restore token.
+func RestoreTokenPath() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("locate user cache directory: %w", err)
+	}
+	return filepath.Join(dir, portalCacheDir, portalTokenFile), nil
+}
+
+// ClearRestoreToken removes the cached portal restore token. A missing token is
+// not an error.
+func ClearRestoreToken() error {
+	path, err := RestoreTokenPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove portal restore token: %w", err)
+	}
+	return nil
 }
 
 // Start launches the helper and creates the portal session. A failure to
@@ -94,21 +107,10 @@ func (c *Client) Start(ctx context.Context) error {
 		return errors.New("typing is disabled")
 	}
 
-	var cmd *exec.Cmd
-	switch c.cfg.Backend {
-	case BackendPortal:
-		if _, err := exec.LookPath(gjsCommand); err != nil {
-			return fmt.Errorf("typing: gjs is not installed: %w", err)
-		}
-		cmd = exec.Command(gjsCommand, "-c", portalScript)
-	case BackendCommand:
-		if strings.TrimSpace(c.cfg.Command) == "" {
-			return errors.New("typing: command must not be empty for the command backend")
-		}
-		cmd = exec.Command(c.cfg.Command)
-	default:
-		return fmt.Errorf("typing: unknown backend %q", c.cfg.Backend)
+	if _, err := exec.LookPath(gjsCommand); err != nil {
+		return fmt.Errorf("typing: gjs is not installed: %w", err)
 	}
+	cmd := exec.Command(gjsCommand, "-c", portalScript)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -215,7 +217,9 @@ func (c *Client) Close() error {
 
 	var errs []error
 	if stdin != nil {
-		if err := stdin.Close(); err != nil {
+		// The helper may have exited early, in which case cmd.Wait has already
+		// closed the pipe and its stdin pipe reports os.ErrClosed.
+		if err := stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 			errs = append(errs, fmt.Errorf("close helper stdin: %w", err))
 		}
 	}
@@ -228,13 +232,6 @@ func (c *Client) Close() error {
 		errs = append(errs, fmt.Errorf("typing: helper did not exit in %s", helperCloseTimeout))
 	}
 	return errors.Join(errs...)
-}
-
-// Failed reports whether the typing session is no longer usable.
-func (c *Client) Failed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.broken
 }
 
 func (c *Client) markBroken() {
@@ -259,9 +256,8 @@ func encodeSegment(text string) string {
 
 // lockedBuffer is a bounded, concurrency-safe stderr sink.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	sb  strings.Builder
-	err error
+	mu sync.Mutex
+	sb strings.Builder
 }
 
 func newLockedBuffer() *lockedBuffer {

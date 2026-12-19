@@ -68,6 +68,32 @@ func TestRecognizeLive(t *testing.T) {
 			wantPhrases: []string{"hello", "world"},
 		},
 		{
+			name: "quiet speech commits on pause",
+			chunks: []audioChunk{
+				{samples: constantSamples(0.006, chunkSamples), at: time.Unix(0, 0).Add(50 * time.Millisecond)},
+				{samples: silence, at: time.Unix(0, 0).Add(700 * time.Millisecond)},
+			},
+			texts:       []string{"quiet"},
+			want:        "quiet",
+			wantPhrases: []string{"quiet"},
+		},
+		{
+			name: "continuous speech commits after max phrase",
+			chunks: []audioChunk{
+				{
+					samples: constantSamples(0.5, samplesForDuration(2900*time.Millisecond)),
+					at:      time.Unix(0, 0).Add(2900 * time.Millisecond),
+				},
+				{
+					samples: constantSamples(0.5, samplesForDuration(500*time.Millisecond)),
+					at:      time.Unix(0, 0).Add(3400 * time.Millisecond),
+				},
+			},
+			texts:       []string{"long phrase"},
+			want:        "long phrase",
+			wantPhrases: []string{"long phrase"},
+		},
+		{
 			name: "leading silence emits nothing",
 			chunks: []audioChunk{
 				{samples: silence, at: time.Unix(0, 0).Add(50 * time.Millisecond)},

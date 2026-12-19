@@ -65,6 +65,8 @@ type ModelManager interface {
 	Available(ctx context.Context) ([]models.Model, error)
 	// Remove deletes the locally installed model.
 	Remove(ctx context.Context, model string) error
+	// Clear removes all locally installed models.
+	Clear(ctx context.Context) error
 	// List returns locally installed models.
 	List(ctx context.Context) ([]models.Model, error)
 }
@@ -136,6 +138,9 @@ type Deps struct {
 	ListInputs func() ([]stt.InputDevice, error)
 	// Copy writes recognized text to the clipboard.
 	Copy func(text string) error
+	// ClearToken removes the cached xdg-desktop-portal restore token. Nil uses
+	// the system cache path.
+	ClearToken func() error
 }
 
 type command struct {
@@ -160,6 +165,9 @@ type recognizeConfig struct {
 func New(deps Deps) *cobra.Command {
 	if deps.Copy == nil {
 		deps.Copy = clipboard.Copy
+	}
+	if deps.ClearToken == nil {
+		deps.ClearToken = typing.ClearRestoreToken
 	}
 	if deps.Model == "" {
 		deps.Model = models.DefaultModel
@@ -211,6 +219,7 @@ func (cmd *command) rootCmd() *cobra.Command {
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.PersistentFlags().BoolVar(&cmd.cpuOnly, "cpu-only", false, "force the CPU backend (overrides the configured backend)")
 	root.AddCommand(cmd.recognizeCmd())
+	root.AddCommand(cmd.clearCmd())
 	root.AddCommand(cmd.modelsCmd())
 	root.AddCommand(cmd.serviceCmd())
 	return root
@@ -227,10 +236,9 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 		language   string
 	)
 	recognize := &cobra.Command{
-		Use:     "recognize",
-		Aliases: []string{"reco", "r"},
-		Short:   "Recognize speech",
-		Args:    cobra.NoArgs,
+		Use:   "recognize",
+		Short: "Recognize speech",
+		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if listInputs {
 				return cmd.runListInputs(c.OutOrStdout())
@@ -578,13 +586,33 @@ func normalizeLanguage(language string) string {
 	return language
 }
 
+func (cmd *command) clearCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "clear",
+		Short: "Remove all downloaded models and the cached portal token",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return cmd.runClear(c.Context())
+		},
+	}
+}
+
+func (cmd *command) runClear(ctx context.Context) error {
+	if err := cmd.deps.Models.Clear(ctx); err != nil {
+		return fmt.Errorf("clear models: %w", err)
+	}
+	if err := cmd.deps.ClearToken(); err != nil {
+		return fmt.Errorf("clear portal token: %w", err)
+	}
+	return nil
+}
+
 func (cmd *command) modelsCmd() *cobra.Command {
 	models := &cobra.Command{
-		Use:     "models",
-		Aliases: []string{"m"},
-		Short:   "Manage models",
-		Args:    cobra.NoArgs,
-		RunE:    func(c *cobra.Command, _ []string) error { return c.Help() },
+		Use:   "models",
+		Short: "Manage models",
+		Args:  cobra.NoArgs,
+		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 
 	models.AddCommand([]*cobra.Command{
@@ -613,10 +641,9 @@ func (cmd *command) modelsCmd() *cobra.Command {
 			},
 		},
 		{
-			Use:     "available",
-			Aliases: []string{"avail"},
-			Short:   "List models available for download",
-			Args:    cobra.NoArgs,
+			Use:   "available",
+			Short: "List models available for download",
+			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
 				return cmd.runAvailable(c.Context(), c.OutOrStdout())
 			},

@@ -640,4 +640,54 @@ func TestListRemoveContextCanceled(t *testing.T) {
 	if err := m.Remove(ctx, "x"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Remove err = %v, want context.Canceled", err)
 	}
+	if err := m.Clear(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Clear err = %v, want context.Canceled", err)
+	}
+}
+
+func TestClear(t *testing.T) {
+	root := t.TempDir()
+	modelDir := filepath.Join(root, "models")
+	if err := os.MkdirAll(filepath.Join(modelDir, "catalog-model"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "catalog-model", "model.gguf"), []byte("catalog"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "flat.gguf"), []byte("flat"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(root, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(modelDir)
+	if err := m.Clear(context.Background()); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	entries, err := os.ReadDir(modelDir)
+	if err != nil {
+		t.Fatalf("ReadDir after Clear: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("modelDir entries after Clear = %v, want empty", entries)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("sibling file was removed: %v", err)
+	}
+
+	// Clearing an already missing directory is idempotent.
+	if err := os.RemoveAll(modelDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Clear(context.Background()); err != nil {
+		t.Fatalf("Clear missing dir: %v", err)
+	}
+	if _, err := os.Stat(modelDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Clear recreated modelDir: %v", err)
+	}
 }

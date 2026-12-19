@@ -92,9 +92,11 @@ type fakeManager struct {
 	availableErr error
 	loadErr      error
 	removeErr    error
+	clearErr     error
 	loadName     string
 	loadOut      io.Writer
 	removed      string
+	cleared      bool
 }
 
 func (f *fakeManager) Load(_ context.Context, model string, progress io.Writer) error {
@@ -113,6 +115,11 @@ func (f *fakeManager) Available(context.Context) ([]models.Model, error) {
 func (f *fakeManager) Remove(_ context.Context, model string) error {
 	f.removed = model
 	return f.removeErr
+}
+
+func (f *fakeManager) Clear(context.Context) error {
+	f.cleared = true
+	return f.clearErr
 }
 
 func (f *fakeManager) List(context.Context) ([]models.Model, error) {
@@ -200,15 +207,17 @@ func (f *fakeService) Restart(_ context.Context, opts service.Options, changed s
 }
 
 type testDeps struct {
-	deps         Deps
-	rec          *fakeRecognizer
-	models       *fakeManager
-	svc          *fakeService
-	copied       []string
-	prepared     []string
-	restored     int
-	prepareError error
-	restoreError error
+	deps          Deps
+	rec           *fakeRecognizer
+	models        *fakeManager
+	svc           *fakeService
+	copied        []string
+	prepared      []string
+	restored      int
+	prepareError  error
+	restoreError  error
+	tokenCleared  bool
+	tokenClearErr error
 }
 
 func newTestDeps(t *testing.T) *testDeps {
@@ -244,6 +253,10 @@ func newTestDeps(t *testing.T) *testDeps {
 			td.copied = append(td.copied, text)
 			return nil
 		},
+		ClearToken: func() error {
+			td.tokenCleared = true
+			return td.tokenClearErr
+		},
 	}
 	return td
 }
@@ -272,7 +285,12 @@ func TestHelp(t *testing.T) {
 		{
 			name: "root",
 			args: []string{"--help"},
-			want: []string{"Simple speech-to-text tool", "recognize", "models", "service", "--cpu-only"},
+			want: []string{"Simple speech-to-text tool", "recognize", "clear", "models", "service", "--cpu-only"},
+		},
+		{
+			name: "clear",
+			args: []string{"clear", "--help"},
+			want: []string{"Remove all downloaded models and the cached portal token"},
 		},
 		{
 			name: "recognize",
@@ -324,6 +342,7 @@ func TestHelpHasNoVosk(t *testing.T) {
 	commands := [][]string{
 		{"--help"},
 		{"recognize", "--help"},
+		{"clear", "--help"},
 		{"models", "--help"},
 		{"models", "list", "--help"},
 		{"models", "load", "--help"},
@@ -349,6 +368,7 @@ func TestUnknownFlag(t *testing.T) {
 	tests := [][]string{
 		{"--nope"},
 		{"recognize", "--nope"},
+		{"clear", "--nope"},
 		{"models", "load", "--nope"},
 		{"service", "--nope"},
 	}
@@ -366,6 +386,7 @@ func TestExtraArgument(t *testing.T) {
 	tests := [][]string{
 		{"extra"},
 		{"recognize", "extra"},
+		{"clear", "extra"},
 		{"models", "extra"},
 		{"models", "list", "extra"},
 		{"models", "available", "extra"},
@@ -637,7 +658,7 @@ func TestRecognizeTypeLive(t *testing.T) {
 
 	t.Run("flag enables live mode", func(t *testing.T) {
 		td := newTestDeps(t)
-		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typing = typing.Config{Enabled: true}
 		td.deps.Typist = &fakeTypist{}
 		td.rec.liveSegments = []string{"первая фраза", "вторая фраза"}
 		td.svc.infoErr = nil
@@ -665,7 +686,7 @@ func TestRecognizeTypeLive(t *testing.T) {
 
 	t.Run("explicit false disables live mode", func(t *testing.T) {
 		td := newTestDeps(t)
-		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typing = typing.Config{Enabled: true}
 		td.deps.Typist = &fakeTypist{}
 		td.rec.text = "batch text"
 		td.svc.infoErr = nil
@@ -688,7 +709,7 @@ func TestRecognizeTypeLive(t *testing.T) {
 
 	t.Run("fallback when typing is unavailable", func(t *testing.T) {
 		td := newTestDeps(t)
-		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typing = typing.Config{Enabled: true}
 		td.deps.Typist = &fakeTypist{startErr: errors.New("portal is not available")}
 		td.rec.text = "batch text"
 
@@ -709,7 +730,7 @@ func TestRecognizeTypeLive(t *testing.T) {
 
 	t.Run("fallback when typing breaks mid-session", func(t *testing.T) {
 		td := newTestDeps(t)
-		td.deps.Typing = typing.Config{Enabled: true, Backend: typing.BackendCommand}
+		td.deps.Typing = typing.Config{Enabled: true}
 		td.deps.Typist = &fakeTypist{typeErr: errors.New("keyboard is gone")}
 		td.rec.liveSegments = []string{"первая фраза"}
 
@@ -1118,22 +1139,43 @@ func TestRecognizeErrors(t *testing.T) {
 	}
 }
 
-func TestCommandAliases(t *testing.T) {
-	for _, args := range [][]string{{"reco", "--no-paste"}, {"r", "--no-paste"}} {
+func TestClearCommand(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
 		td := newTestDeps(t)
-		if _, err := execute(t, td.deps, args...); err != nil {
-			t.Fatalf("%v: Execute: %v", args, err)
+		if _, err := execute(t, td.deps, "clear"); err != nil {
+			t.Fatalf("Execute: %v", err)
 		}
-		if !td.rec.called {
-			t.Fatalf("%v: recognizer not called", args)
+		if !td.models.cleared {
+			t.Fatal("models.Clear not called")
 		}
-	}
-	for _, args := range [][]string{{"m", "available"}, {"models", "avail"}} {
+		if !td.tokenCleared {
+			t.Fatal("ClearToken not called")
+		}
+	})
+
+	t.Run("models error", func(t *testing.T) {
 		td := newTestDeps(t)
-		if _, err := execute(t, td.deps, args...); err != nil {
-			t.Fatalf("%v: Execute: %v", args, err)
+		td.models.clearErr = errors.New("clear failed")
+		_, err := execute(t, td.deps, "clear")
+		if err == nil || !strings.Contains(err.Error(), "clear models: clear failed") {
+			t.Fatalf("err = %v", err)
 		}
-	}
+		if td.tokenCleared {
+			t.Fatal("ClearToken called after models.Clear failed")
+		}
+	})
+
+	t.Run("token error", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.tokenClearErr = errors.New("token failed")
+		_, err := execute(t, td.deps, "clear")
+		if err == nil || !strings.Contains(err.Error(), "clear portal token: token failed") {
+			t.Fatalf("err = %v", err)
+		}
+		if !td.models.cleared {
+			t.Fatal("models.Clear not called before token error")
+		}
+	})
 }
 
 func TestModelCommands(t *testing.T) {

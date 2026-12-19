@@ -15,10 +15,17 @@ const (
 	// defaultPhraseSilence is the pause length that ends a phrase in live
 	// recognition. It must stay below the default wait so a phrase is emitted
 	// before recording stops.
-	defaultPhraseSilence = 600 * time.Millisecond
+	defaultPhraseSilence = 400 * time.Millisecond
 	// defaultPhraseMargin keeps a short tail after the detected speech end so
 	// soft endings of words are not cut away.
 	defaultPhraseMargin = 150 * time.Millisecond
+	// defaultMaxPhrase bounds one phrase during continuous speech so live
+	// dictation emits text even when the speaker does not pause.
+	defaultMaxPhrase = 3 * time.Second
+	// defaultLiveSilenceThreshold is lower than the batch threshold so quiet
+	// microphones (for example Bluetooth headsets in HFP mode) still produce
+	// live phrases instead of waiting for the final stop.
+	defaultLiveSilenceThreshold = 0.004
 )
 
 // SegmentSink receives recognized text segments during live recognition.
@@ -32,18 +39,22 @@ type SegmentSink func(text string)
 type liveDetector struct {
 	threshold     float32
 	phraseSilence time.Duration
+	maxPhrase     time.Duration
 	wait          time.Duration
 
 	hasSpeech     bool
+	phraseStart   time.Time
 	lastSpeechEnd time.Time
 	emitted       bool
 }
 
-func newLiveDetector(threshold float32, phraseSilence, wait time.Duration) *liveDetector {
-	if phraseSilence <= 0 {
-		phraseSilence = defaultPhraseSilence
+func newLiveDetector(threshold float32, wait time.Duration) *liveDetector {
+	return &liveDetector{
+		threshold:     threshold,
+		phraseSilence: defaultPhraseSilence,
+		maxPhrase:     defaultMaxPhrase,
+		wait:          wait,
 	}
-	return &liveDetector{threshold: threshold, phraseSilence: phraseSilence, wait: wait}
 }
 
 // feed processes samples whose last sample was captured at now and reports
@@ -56,11 +67,19 @@ func (d *liveDetector) feed(samples []float32, now time.Time) (phraseEnd bool, s
 	blockStart := now.Add(-samplesDuration(len(samples)))
 	for start := 0; start < len(samples); start += silenceWindowSamples {
 		end := min(start+silenceWindowSamples, len(samples))
+		windowStart := blockStart.Add(samplesDuration(start))
 		windowEnd := blockStart.Add(samplesDuration(end))
 		if windowRMS(samples[start:end]) >= d.threshold {
+			if d.emitted || !d.hasSpeech {
+				d.phraseStart = windowStart
+			}
 			d.hasSpeech = true
 			d.lastSpeechEnd = windowEnd
 			d.emitted = false
+			if d.maxPhrase > 0 && windowEnd.Sub(d.phraseStart) >= d.maxPhrase {
+				d.emitted = true
+				phraseEnd = true
+			}
 			continue
 		}
 		if !d.hasSpeech {
@@ -153,7 +172,7 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 	}
 	defer func() { _ = stop() }()
 
-	ld := newLiveDetector(s.silenceThreshold, opts.PhraseSilence, time.Duration(opts.Wait)*time.Second)
+	ld := newLiveDetector(defaultLiveSilenceThreshold, time.Duration(opts.Wait)*time.Second)
 	maxSamples := samplesForDuration(s.maxDuration)
 
 	var (
@@ -169,13 +188,7 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 		if len(segment) == 0 {
 			return
 		}
-		cut := int(int64(ld.commitTime().Sub(segStart)) * int64(sampleRate) / int64(time.Second))
-		if cut > len(segment) {
-			cut = len(segment)
-		}
-		if cut < 0 {
-			cut = 0
-		}
+		cut := max(min(int(int64(ld.commitTime().Sub(segStart))*int64(sampleRate)/int64(time.Second)), len(segment)), 0)
 		text, err := s.transcribe(ctx, model, segment[:cut], caps, opts.Language)
 		if err == nil {
 			if text = strings.TrimSpace(text); text != "" {

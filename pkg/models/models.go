@@ -257,6 +257,31 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 	return fmt.Errorf("model %q does not exist", name)
 }
 
+// Clear removes all entries from modelDir, including downloaded catalog
+// models, custom GGUF files and temporary download files. The directory itself
+// is left in place; a missing modelDir is not an error.
+func (m *Manager) Clear(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(m.modelDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("list models: %w", err)
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := fs.RemoveAll(filepath.Join(m.modelDir, entry.Name())); err != nil {
+			return fmt.Errorf("remove model %q: %w", entry.Name(), err)
+		}
+	}
+	return nil
+}
+
 func (m *Manager) download(ctx context.Context, model Model, targetDir string, progress io.Writer) error {
 	hfURL := fmt.Sprintf("%s/%s/resolve/%s/%s",
 		strings.TrimRight(m.hfBaseURL, "/"), model.Repository, model.Revision, model.Filename)
