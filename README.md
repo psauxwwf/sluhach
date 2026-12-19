@@ -36,19 +36,33 @@ downloadable models and a background service that keeps a model warm in memory.
 All build and check commands are Taskfile tasks:
 
 ```bash
-task check   # go vet, go fmt, go fix
-task test    # task check + go test + go test -race
-task build   # task setup, task check, transcribe:native, build ./bin/sluhach
+task check   # go vet, go fmt, go fix (local dependencies required)
+task test    # task check + go test + go test -race (local dependencies required)
+task build   # build ./bin/sluhach and its libraries in Docker
+task build:internal # build locally using installed development dependencies
 task release # task build + package bin/sluhach-<version>-linux-amd64.tar.gz
 ```
 
-`task build` produces `./bin/sluhach` and copies `libtranscribe.so` and all
-`libggml*.so*` modules from `third_party/transcribe/lib` next to it. The binary
+`task build` requires Task, Docker and Docker Compose, but does not require Go
+or PortAudio development files on the host. Docker downloads Go modules and
+prebuilt transcribe.cpp libraries into separate cached image layers. The build writes the
+binary and libraries to `./bin` as the current user. It builds Linux amd64
+binaries; internet access is required when the dependency layers are not cached.
+The stopped `sluhach` build container remains after the build and is recreated
+on the next run.
+
+For local builds, install Go 1.27.5 or newer, Task, a C compiler, `pkg-config`, PortAudio
+development files (`portaudio-devel` on Fedora or `portaudio19-dev` on
+Debian/Ubuntu), `curl`, and binutils. Then use `task build:internal`.
+
+The build produces `./bin/sluhach` and copies `libtranscribe.so` and all
+`libggml*.so*` modules next to it. The binary
 links dynamically against `libtranscribe.so`, `libggml*.so`, `libportaudio.so`
 and the C++ runtime. `CGO_CFLAGS`/`CGO_LDFLAGS` point the compiler and linker at
-`third_party/transcribe/include` and `third_party/transcribe/lib`; the binary's
+the build's `third_party/transcribe/include` and `third_party/transcribe/lib`; the binary's
 RUNPATH is `$ORIGIN` only, so it resolves the bundled libraries relative to its
 own directory and can be moved together with the `lib*.so*` files.
+The target system still needs compatible PortAudio and C++ runtime libraries.
 
 ## Release archive
 
@@ -80,11 +94,11 @@ way as long as the `lib*.so*` files stay next to the executable.
 ```bash
 task build
 sudo install -Dm755 bin/sluhach /usr/local/bin/sluhach
-sudo cp -a third_party/transcribe/lib/lib*.so* /usr/local/lib/
+sudo cp -a bin/lib*.so* /usr/local/lib/
 sudo ldconfig
 ```
 
-Alternatively, copy `third_party/transcribe/lib/lib*.so*` next to the binary
+Alternatively, copy `bin/lib*.so*` next to the binary
 (for example into `/usr/local/bin`) so it finds them through the `$ORIGIN`
 RUNPATH entry. `task release` does this packaging automatically.
 
