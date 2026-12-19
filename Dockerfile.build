@@ -1,0 +1,33 @@
+FROM golang:1.27.5-bookworm AS base
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        binutils ca-certificates curl pkg-config portaudio19-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://taskfile.dev/install.sh \
+    | sh -s -- -b /usr/local/bin v3.55.0
+
+FROM base AS transcribe
+
+WORKDIR /build
+COPY Taskfile.yml .
+RUN task transcribe:native
+
+FROM base AS builder
+
+ENV HOME=/tmp \
+    GOCACHE=/tmp/go-build \
+    GOMODCACHE=/opt/go-mod
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download \
+    && chmod -R a+rX "$GOMODCACHE" \
+    && chmod -R a+rwX "$GOMODCACHE/cache/download"
+
+COPY --from=transcribe /build/third_party/transcribe/lib ./third_party/transcribe/lib
+COPY . .
+RUN chmod -R a+rwX /build
+
+CMD ["task", "build:internal"]

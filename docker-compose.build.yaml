@@ -1,0 +1,15 @@
+services:
+  build:
+    build:
+      context: .
+      dockerfile: Dockerfile.build
+    container_name: "sluhach"
+    image: sluhach:build
+    platform: linux/amd64
+    user: "${SLUHACH_UID:-1000}:${SLUHACH_GID:-1000}"
+    environment:
+      SLUHACH_BUILD_VERSION: "${SLUHACH_BUILD_VERSION:-}"
+      SLUHACH_BUILD_COMMIT: "${SLUHACH_BUILD_COMMIT:-}"
+    volumes:
+      - ./bin:/build/bin
+    network_mode: "host"

@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+bin/
+data/
+certs/
+third_party/transcribe/src/
+third_party/transcribe/lib/
+third_party/transcribe/build/
+third_party/transcribe/*.tar.gz
