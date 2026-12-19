@@ -169,25 +169,25 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "model-c",
 		IdleTimeout: time.Minute,
-	}, OptionChanges{})
+	})
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	if restarted.PID == reply.PID || restarted.Options.Model != "model-a" ||
-		restarted.Options.IdleTimeout != time.Hour || restarted.LoadedModel != "model-a" {
-		t.Fatalf("restart preserved options: %+v", restarted)
+	if restarted.PID == reply.PID || restarted.Options.Model != "model-c" ||
+		restarted.Options.IdleTimeout != time.Minute || restarted.LoadedModel != "model-c" {
+		t.Fatalf("restart applied options: %+v", restarted)
 	}
 	restarted, err = svc.Restart(ctx, Options{
 		ModelDir:    opts.ModelDir,
 		Model:       "model-c",
 		IdleTimeout: 2 * time.Minute,
-	}, OptionChanges{Model: true, IdleTimeout: true})
+	})
 	if err != nil {
-		t.Fatalf("restart with overrides: %v", err)
+		t.Fatalf("second restart: %v", err)
 	}
 	if restarted.Options.Model != "model-c" || restarted.Options.IdleTimeout != 2*time.Minute ||
 		restarted.LoadedModel != "model-c" {
-		t.Fatalf("restart overrides: %+v", restarted)
+		t.Fatalf("second restart options: %+v", restarted)
 	}
 
 	if err := svc.Stop(ctx); err != nil {
@@ -203,7 +203,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "model-d",
 		IdleTimeout: time.Minute,
-	}, OptionChanges{})
+	})
 	if err != nil {
 		t.Fatalf("restart when stopped: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 		ModelDir:    opts.ModelDir,
 		Model:       "missing",
 		IdleTimeout: time.Hour,
-	}, OptionChanges{Model: true}); err == nil {
+	}); err == nil {
 		t.Fatal("restart with missing model unexpectedly succeeded")
 	}
 	if _, err := svc.Info(ctx); !errors.Is(err, ErrNotRunning) {
@@ -414,7 +414,7 @@ func TestDaemonRemovesDirectoryOnSignal(t *testing.T) {
 	}
 }
 
-func TestBackendPreservedOnRestart(t *testing.T) {
+func TestBackendAppliedOnRestart(t *testing.T) {
 	root := t.TempDir()
 	svc := New(root)
 	ctx := context.Background()
@@ -434,24 +434,24 @@ func TestBackendPreservedOnRestart(t *testing.T) {
 
 	next := opts
 	next.Backend = "cpu"
-	restarted, err := svc.Restart(ctx, next, OptionChanges{})
-	if err != nil {
-		t.Fatalf("restart preserving backend: %v", err)
-	}
-	if restarted.Options.Backend != "vulkan" {
-		t.Fatalf("preserved backend = %q, want vulkan", restarted.Options.Backend)
-	}
-
-	restarted, err = svc.Restart(ctx, next, OptionChanges{Backend: true})
+	restarted, err := svc.Restart(ctx, next)
 	if err != nil {
 		t.Fatalf("restart switching backend: %v", err)
 	}
 	if restarted.Options.Backend != "cpu" {
-		t.Fatalf("switched backend = %q, want cpu", restarted.Options.Backend)
+		t.Fatalf("restarted backend = %q, want cpu", restarted.Options.Backend)
+	}
+
+	restarted, err = svc.Restart(ctx, opts)
+	if err != nil {
+		t.Fatalf("restart switching backend back: %v", err)
+	}
+	if restarted.Options.Backend != "vulkan" {
+		t.Fatalf("restarted backend = %q, want vulkan", restarted.Options.Backend)
 	}
 }
 
-func TestInputPreservedOnRestart(t *testing.T) {
+func TestInputAppliedOnRestart(t *testing.T) {
 	root := t.TempDir()
 	svc := New(root)
 	ctx := context.Background()
@@ -471,24 +471,16 @@ func TestInputPreservedOnRestart(t *testing.T) {
 
 	next := opts
 	next.Input = "second-mic"
-	restarted, err := svc.Restart(ctx, next, OptionChanges{})
-	if err != nil {
-		t.Fatalf("restart preserving input: %v", err)
-	}
-	if restarted.Options.Input != "first-mic" {
-		t.Fatalf("preserved input = %q, want first-mic", restarted.Options.Input)
-	}
-
-	restarted, err = svc.Restart(ctx, next, OptionChanges{Input: true})
+	restarted, err := svc.Restart(ctx, next)
 	if err != nil {
 		t.Fatalf("restart switching input: %v", err)
 	}
 	if restarted.Options.Input != "second-mic" {
-		t.Fatalf("switched input = %q, want second-mic", restarted.Options.Input)
+		t.Fatalf("restarted input = %q, want second-mic", restarted.Options.Input)
 	}
 }
 
-func TestLanguagePreservedOnRestart(t *testing.T) {
+func TestLanguageAppliedOnRestart(t *testing.T) {
 	root := t.TempDir()
 	svc := New(root)
 	ctx := context.Background()
@@ -508,20 +500,12 @@ func TestLanguagePreservedOnRestart(t *testing.T) {
 
 	next := opts
 	next.Language = "en"
-	restarted, err := svc.Restart(ctx, next, OptionChanges{})
-	if err != nil {
-		t.Fatalf("restart preserving language: %v", err)
-	}
-	if restarted.Options.Language != "ru" {
-		t.Fatalf("preserved language = %q, want ru", restarted.Options.Language)
-	}
-
-	restarted, err = svc.Restart(ctx, next, OptionChanges{Language: true})
+	restarted, err := svc.Restart(ctx, next)
 	if err != nil {
 		t.Fatalf("restart switching language: %v", err)
 	}
 	if restarted.Options.Language != "en" {
-		t.Fatalf("switched language = %q, want en", restarted.Options.Language)
+		t.Fatalf("restarted language = %q, want en", restarted.Options.Language)
 	}
 }
 

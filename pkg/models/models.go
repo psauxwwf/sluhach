@@ -20,7 +20,7 @@ import (
 
 const (
 	// DefaultModel is the model used when no model is specified explicitly.
-	DefaultModel = "parakeet-tdt-0.6b-v3"
+	DefaultModel = "qwen3-asr-1.7b"
 
 	defaultHFBaseURL     = "https://huggingface.co"
 	defaultMirrorBaseURL = "https://blob.handy.computer"

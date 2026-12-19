@@ -12,12 +12,7 @@ import (
 )
 
 type serviceConfig struct {
-	Options            service.Options
-	ModelChanged       bool
-	IdleTimeoutChanged bool
-	BackendChanged     bool
-	InputChanged       bool
-	LanguageChanged    bool
+	Options service.Options
 }
 
 func (cmd *command) serviceCmd() *cobra.Command {
@@ -72,14 +67,7 @@ func (cmd *command) serviceCmd() *cobra.Command {
 			Short: "Restart the background service",
 			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				return cmd.runServiceRestart(c.Context(), serviceConfig{
-					Options:            options(),
-					ModelChanged:       c.Flags().Changed("model"),
-					IdleTimeoutChanged: c.Flags().Changed("idle-timeout"),
-					BackendChanged:     c.Flags().Changed("cpu-only"),
-					InputChanged:       c.Flags().Changed("input"),
-					LanguageChanged:    c.Flags().Changed("language"),
-				}, c.OutOrStdout())
+				return cmd.runServiceRestart(c.Context(), serviceConfig{Options: options()}, c.OutOrStdout())
 			},
 		},
 	)
@@ -113,13 +101,7 @@ func (cmd *command) runServiceStop(ctx context.Context, output io.Writer) error 
 }
 
 func (cmd *command) runServiceRestart(ctx context.Context, cfg serviceConfig, output io.Writer) error {
-	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options, service.OptionChanges{
-		Model:       cfg.ModelChanged,
-		IdleTimeout: cfg.IdleTimeoutChanged,
-		Backend:     cfg.BackendChanged,
-		Input:       cfg.InputChanged,
-		Language:    cfg.LanguageChanged,
-	})
+	reply, err := cmd.deps.Service.Restart(ctx, cfg.Options)
 	if err != nil {
 		return fmt.Errorf("restart service: %w", err)
 	}

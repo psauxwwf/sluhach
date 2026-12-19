@@ -31,6 +31,68 @@ func (s *recordingSink) result() (bool, []string) {
 	return s.called, append([]string(nil), s.texts...)
 }
 
+func TestRecognizeLiveKeepsNextPhraseStart(t *testing.T) {
+	const chunkDuration = 70 * time.Millisecond
+	chunkSamples := samplesForDuration(chunkDuration)
+	speech := constantSamples(0.5, chunkSamples)
+	silence := constantSamples(0.0, chunkSamples)
+
+	var chunks []audioChunk
+	var end time.Duration
+	// Continuous speech splits at the 3 s max phrase boundary in the middle
+	// of a chunk; the next phrase starts before that chunk ends.
+	for end < 3290*time.Millisecond {
+		end += chunkDuration
+		chunks = append(chunks, audioChunk{
+			samples: speech,
+			at:      time.Unix(0, 0).Add(end),
+		})
+	}
+	// Silence commits the second phrase and stops recording after wait.
+	for end < 4340*time.Millisecond {
+		end += chunkDuration
+		chunks = append(chunks, audioChunk{
+			samples: silence,
+			at:      time.Unix(0, 0).Add(end),
+		})
+	}
+
+	capture := &fakeCapture{chunks: chunks}
+	session := &fakeSession{texts: []string{"first", "second"}}
+	s := New("")
+	s.newCapture = func(string) audioCapture { return capture }
+	s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
+		return transcribe.Capabilities{}, nil
+	}
+	s.newSession = func(*transcribe.Model) (transcriptionSession, error) {
+		return session, nil
+	}
+
+	sink := &recordingSink{}
+	got, err := s.RecognizeLive(context.Background(), &transcribe.Model{}, RecognizeOptions{
+		Wait: 1,
+	}, sink.call)
+	if err != nil {
+		t.Fatalf("RecognizeLive error = %v", err)
+	}
+	if got != "first second" {
+		t.Fatalf("RecognizeLive text = %q, want %q", got, "first second")
+	}
+	wantSizes := []int{
+		samplesForDuration(3 * time.Second),
+		samplesForDuration(440 * time.Millisecond),
+	}
+	gotSizes := session.callSizes()
+	if len(gotSizes) != len(wantSizes) {
+		t.Fatalf("transcribe call sizes = %v, want %v", gotSizes, wantSizes)
+	}
+	for i := range wantSizes {
+		if gotSizes[i] != wantSizes[i] {
+			t.Fatalf("transcribe call sizes = %v, want %v", gotSizes, wantSizes)
+		}
+	}
+}
+
 func TestRecognizeLive(t *testing.T) {
 	const (
 		chunkSamples = 800
@@ -78,7 +140,7 @@ func TestRecognizeLive(t *testing.T) {
 			wantPhrases: []string{"quiet"},
 		},
 		{
-			name: "continuous speech commits after max phrase",
+			name: "continuous speech splits at max phrase",
 			chunks: []audioChunk{
 				{
 					samples: constantSamples(0.5, samplesForDuration(2900*time.Millisecond)),
@@ -89,9 +151,9 @@ func TestRecognizeLive(t *testing.T) {
 					at:      time.Unix(0, 0).Add(3400 * time.Millisecond),
 				},
 			},
-			texts:       []string{"long phrase"},
+			texts:       []string{"long", "phrase"},
 			want:        "long phrase",
-			wantPhrases: []string{"long phrase"},
+			wantPhrases: []string{"long", "phrase"},
 		},
 		{
 			name: "leading silence emits nothing",

@@ -149,7 +149,6 @@ type fakeService struct {
 	restartErr        error
 	startOpts         service.Options
 	restartOpts       service.Options
-	restartChanged    service.OptionChanges
 	recognizeCalled   bool
 	startCalled       bool
 	stopCalled        bool
@@ -196,10 +195,9 @@ func (f *fakeService) Stop(context.Context) error {
 	return f.stopErr
 }
 
-func (f *fakeService) Restart(_ context.Context, opts service.Options, changed service.OptionChanges) (service.Reply, error) {
+func (f *fakeService) Restart(_ context.Context, opts service.Options) (service.Reply, error) {
 	f.restartCalled = true
 	f.restartOpts = opts
-	f.restartChanged = changed
 	if err := opts.Validate(); err != nil {
 		return service.Reply{}, err
 	}
@@ -238,6 +236,7 @@ func newTestDeps(t *testing.T) *testDeps {
 		Service:     td.svc,
 		ModelDir:    t.TempDir(),
 		ControlRoot: controlRoot,
+		ClipEnabled: true,
 		PrepareInput: func(_ context.Context, input string) (func() error, error) {
 			td.prepared = append(td.prepared, input)
 			if td.prepareError != nil {
@@ -651,8 +650,34 @@ func TestRecognizeTypeLive(t *testing.T) {
 				t.Fatalf("output missing segment %q:\n%s", segment, out)
 			}
 		}
+		if len(td.copied) != 1 || td.copied[0] != "раз два" {
+			t.Fatalf("copied = %v, want [раз два] with clipboard enabled", td.copied)
+		}
+		if !strings.Contains(out, copiedToClip) {
+			t.Fatalf("output missing clipboard confirmation:\n%s", out)
+		}
+	})
+
+	t.Run("clipboard disabled keeps clipboard untouched during live typing", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.ClipEnabled = false
+		td.deps.Typing = typing.Config{Enabled: true}
+		typist := &fakeTypist{}
+		td.deps.Typist = typist
+		td.rec.liveSegments = []string{"раз", "два"}
+
+		out, err := execute(t, td.deps, "recognize")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !typist.started || len(typist.typed) != 2 || !typist.closed {
+			t.Fatalf("typist calls: started=%v typed=%v closed=%v", typist.started, typist.typed, typist.closed)
+		}
 		if len(td.copied) != 0 {
-			t.Fatalf("copied = %v, want empty on successful typing", td.copied)
+			t.Fatalf("copied = %v, want empty when clip.enabled is false", td.copied)
+		}
+		if strings.Contains(out, copiedToClip) {
+			t.Fatalf("unexpected clipboard confirmation:\n%s", out)
 		}
 	})
 
@@ -679,8 +704,29 @@ func TestRecognizeTypeLive(t *testing.T) {
 		if strings.Contains(out, "service text") {
 			t.Fatalf("output must not contain batch text:\n%s", out)
 		}
+		if len(td.copied) != 1 || td.copied[0] != "первая фраза вторая фраза" {
+			t.Fatalf("copied = %v, want full text with clipboard enabled", td.copied)
+		}
+	})
+
+	t.Run("clipboard disabled skips batch copy", func(t *testing.T) {
+		td := newTestDeps(t)
+		td.deps.ClipEnabled = false
+		td.deps.Typing = typing.Config{Enabled: false}
+		td.rec.text = "batch text"
+
+		out, err := execute(t, td.deps, "recognize")
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !strings.Contains(out, "batch text") {
+			t.Fatalf("output missing batch text:\n%s", out)
+		}
 		if len(td.copied) != 0 {
-			t.Fatalf("copied = %v, want empty on successful typing", td.copied)
+			t.Fatalf("copied = %v, want empty when clip.enabled is false", td.copied)
+		}
+		if strings.Contains(out, copiedToClip) {
+			t.Fatalf("unexpected clipboard confirmation:\n%s", out)
 		}
 	})
 
@@ -1346,8 +1392,8 @@ func TestServiceCommands(t *testing.T) {
 		if !td.svc.restartCalled {
 			t.Fatal("Restart not called")
 		}
-		if !td.svc.restartChanged.Model || td.svc.restartChanged.IdleTimeout || td.svc.restartChanged.Backend {
-			t.Fatalf("changed = %+v", td.svc.restartChanged)
+		if td.svc.restartOpts.Model != "model-a" {
+			t.Fatalf("restart model = %q, want model-a", td.svc.restartOpts.Model)
 		}
 		if !strings.Contains(out, "Service restarted (pid 123, model model-a)") {
 			t.Fatalf("output = %q", out)
@@ -1365,12 +1411,13 @@ func TestServiceCommands(t *testing.T) {
 		}
 
 		td = newTestDeps(t)
+		td.deps.Input = "configured-mic"
 		td.svc.restartReply = reply
 		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if td.svc.restartChanged.Input {
-			t.Fatalf("changed input without flag: %+v", td.svc.restartChanged)
+		if td.svc.restartOpts.Input != "configured-mic" {
+			t.Fatalf("restart configured input = %q, want configured-mic", td.svc.restartOpts.Input)
 		}
 
 		td = newTestDeps(t)
@@ -1378,8 +1425,8 @@ func TestServiceCommands(t *testing.T) {
 		if _, err := execute(t, td.deps, "service", "--input", "new-mic", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if !td.svc.restartChanged.Input || td.svc.restartOpts.Input != "new-mic" {
-			t.Fatalf("restart input changed=%v opts=%q", td.svc.restartChanged.Input, td.svc.restartOpts.Input)
+		if td.svc.restartOpts.Input != "new-mic" {
+			t.Fatalf("restart opts input = %q, want new-mic", td.svc.restartOpts.Input)
 		}
 
 		td = newTestDeps(t)
@@ -1413,12 +1460,13 @@ func TestServiceCommands(t *testing.T) {
 		}
 
 		td = newTestDeps(t)
+		td.deps.Language = "en"
 		td.svc.restartReply = reply
 		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if td.svc.restartChanged.Language {
-			t.Fatalf("changed language without flag: %+v", td.svc.restartChanged)
+		if td.svc.restartOpts.Language != "en" {
+			t.Fatalf("restart configured language = %q, want en", td.svc.restartOpts.Language)
 		}
 
 		td = newTestDeps(t)
@@ -1426,8 +1474,8 @@ func TestServiceCommands(t *testing.T) {
 		if _, err := execute(t, td.deps, "service", "--language", "auto", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if !td.svc.restartChanged.Language || td.svc.restartOpts.Language != "auto" {
-			t.Fatalf("restart language changed=%v opts=%q", td.svc.restartChanged.Language, td.svc.restartOpts.Language)
+		if td.svc.restartOpts.Language != "auto" {
+			t.Fatalf("restart opts language = %q, want auto", td.svc.restartOpts.Language)
 		}
 	})
 
@@ -1460,9 +1508,6 @@ func TestServiceCommands(t *testing.T) {
 		if _, err := execute(t, td.deps, "service", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if td.svc.restartChanged.Backend {
-			t.Fatalf("changed backend without flag: %+v", td.svc.restartChanged)
-		}
 		if td.svc.restartOpts.Backend != transcribe.BackendVulkan {
 			t.Fatalf("restart backend = %q, want vulkan", td.svc.restartOpts.Backend)
 		}
@@ -1472,9 +1517,6 @@ func TestServiceCommands(t *testing.T) {
 		td.svc.restartReply = reply
 		if _, err := execute(t, td.deps, "service", "--cpu-only", "restart"); err != nil {
 			t.Fatalf("Execute: %v", err)
-		}
-		if !td.svc.restartChanged.Backend {
-			t.Fatalf("changed backend missing: %+v", td.svc.restartChanged)
 		}
 		if td.svc.restartOpts.Backend != transcribe.BackendCPU {
 			t.Fatalf("restart cpu-only backend = %q, want cpu", td.svc.restartOpts.Backend)

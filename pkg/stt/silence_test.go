@@ -20,6 +20,35 @@ func feedWindow(d *silenceDetector, samples []float32, now *time.Time) bool {
 	return d.feed(samples, *now)
 }
 
+func TestTrimSilence(t *testing.T) {
+	const margin = 320 // 20 ms
+	speech := constantSamples(0.5, 1600)
+	quiet := constantSamples(0.001, 8000)
+
+	got := trimSilence(append(append(append([]float32(nil), quiet...), speech...), quiet...), 0.004, 0.05, margin)
+	if len(got) != len(speech)+2*margin {
+		t.Fatalf("trimmed length = %d, want %d", len(got), len(speech)+2*margin)
+	}
+	if got[margin] != 0.5 || got[len(got)-margin-1] != 0.5 {
+		t.Fatal("trimmed audio does not contain speech bounds")
+	}
+
+	// Noise above the absolute threshold but far below the speech peak is
+	// trimmed too.
+	noise := constantSamples(0.01, 8000)
+	got = trimSilence(append(append(append([]float32(nil), noise...), speech...), noise...), 0.004, 0.05, margin)
+	if len(got) != len(speech)+2*margin {
+		t.Fatalf("noisy trimmed length = %d, want %d", len(got), len(speech)+2*margin)
+	}
+
+	// Audio below the minimum threshold is kept unchanged.
+	lowQuiet := constantSamples(0.001, 1000)
+	got = trimSilence(lowQuiet, 0.004, 0.05, margin)
+	if len(got) != len(lowQuiet) {
+		t.Fatalf("quiet length = %d, want %d", len(got), len(lowQuiet))
+	}
+}
+
 func TestSilenceDetectorLeadingSilenceDoesNotStop(t *testing.T) {
 	d := newSilenceDetector(defaultSilenceThreshold, time.Second)
 	quiet := constantSamples(0.001, silenceWindowSamples)

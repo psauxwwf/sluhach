@@ -144,6 +144,48 @@ func TestTypeProtocol(t *testing.T) {
 	}
 }
 
+func TestStartPassesPreserveClipboardArg(t *testing.T) {
+	dir := t.TempDir()
+	received := filepath.Join(dir, "args")
+	body := "printf '%s\\n' \"$@\" > " + strconv.Quote(received) + "\n" +
+		"while IFS= read -r line; do :; done\n"
+
+	tests := []struct {
+		name      string
+		preserve  bool
+		wantInArg bool
+	}{
+		{name: "preserve", preserve: true, wantInArg: true},
+		{name: "leave recognized text", preserve: false, wantInArg: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeGjs(t, body)
+			client := New(Config{Enabled: true, PreserveClipboard: tt.preserve})
+			if err := client.Start(context.Background()); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if err := client.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			data, err := os.ReadFile(received)
+			if err != nil {
+				t.Fatalf("read args: %v", err)
+			}
+			args := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			got := false
+			for _, arg := range args {
+				if arg == preserveClipboardArg {
+					got = true
+				}
+			}
+			if got != tt.wantInArg {
+				t.Fatalf("args = %q, preserve arg present = %v, want %v", args, got, tt.wantInArg)
+			}
+		})
+	}
+}
+
 func TestTypeHelperExitsEarly(t *testing.T) {
 	fakeGjs(t, "exit 1\n")
 

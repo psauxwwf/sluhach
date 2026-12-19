@@ -56,6 +56,7 @@ type Recognizer struct {
 	newCapture      func(input string) audioCapture
 	newSession      func(*transcribe.Model) (transcriptionSession, error)
 	capabilities    func(*transcribe.Model) (transcribe.Capabilities, error)
+	architecture    func(*transcribe.Model) string
 
 	maxDuration      time.Duration
 	silenceThreshold float32
@@ -102,6 +103,9 @@ func NewWithBackend(modelDir string, backend transcribe.Backend) *Recognizer {
 		},
 		capabilities: func(model *transcribe.Model) (transcribe.Capabilities, error) {
 			return model.Capabilities()
+		},
+		architecture: func(model *transcribe.Model) string {
+			return model.Architecture()
 		},
 		maxDuration:      defaultMaxDuration,
 		silenceThreshold: defaultSilenceThreshold,
@@ -308,6 +312,14 @@ func (s *Recognizer) transcribe(
 ) (string, error) {
 	if err := ctx.Err(); err != nil && !stopRequested(ctx) {
 		return "", err
+	}
+	// Whisper tends to hallucinate subtitle credits on long silence, so cut
+	// leading and trailing silence around the speech before decoding.
+	if s.architecture != nil && s.architecture(model) == "whisper" {
+		samples = trimSilence(samples, defaultLiveSilenceThreshold, 0.05, samplesForDuration(defaultPhraseMargin))
+		if len(samples) == 0 {
+			return "", nil
+		}
 	}
 	parts := splitAudio(samples, caps.MaxAudioMillis)
 	session, err := s.newSession(model)

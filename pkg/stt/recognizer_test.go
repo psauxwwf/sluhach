@@ -289,6 +289,29 @@ func TestRecognizeShortAudioTranscribes(t *testing.T) {
 	}
 }
 
+func TestRecognizeWhisperTrimsLeadingAndTrailingSilence(t *testing.T) {
+	speech := constantSamples(0.5, sampleRate/10) // 100 ms
+	silence := constantSamples(0.001, sampleRate) // 1 s
+	samples := append(append(append([]float32(nil), silence...), speech...), silence...)
+
+	session := &fakeSession{texts: []string{"hello"}}
+	s, _ := newTestRecognizer(&fakeCapture{}, transcribe.Capabilities{}, session)
+	s.architecture = func(*transcribe.Model) string { return "whisper" }
+
+	text, err := s.transcribe(context.Background(), &transcribe.Model{}, samples, transcribe.Capabilities{}, "")
+	if err != nil {
+		t.Fatalf("transcribe error = %v", err)
+	}
+	if text != "hello" {
+		t.Fatalf("transcribe text = %q, want %q", text, "hello")
+	}
+	wantLen := len(speech) + 2*samplesForDuration(defaultPhraseMargin)
+	sizes := session.callSizes()
+	if len(sizes) != 1 || sizes[0] != wantLen {
+		t.Fatalf("session call sizes = %v, want [%d]", sizes, wantLen)
+	}
+}
+
 func TestRecognizeSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 	silence := constantSamples(0.001, sampleRate/10) // 100 ms
 	capture := &fakeCapture{chunks: []audioChunk{{

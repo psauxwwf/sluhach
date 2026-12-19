@@ -102,15 +102,6 @@ type Engine interface {
 	Recognize(ctx context.Context, model string, wait int, input string, language string) (string, error)
 }
 
-// OptionChanges describes which options the user explicitly set on restart.
-type OptionChanges struct {
-	Model       bool
-	IdleTimeout bool
-	Backend     bool
-	Input       bool
-	Language    bool
-}
-
 // Service manages the background daemon lifecycle and talks to it over a Unix
 // socket.
 type Service struct {
@@ -194,9 +185,10 @@ func (s *Service) Start(ctx context.Context, opts Options) (Reply, bool, error) 
 	return reply, false, nil
 }
 
-// Restart stops the running daemon, if any, and starts a new one. Options from
-// the previous daemon are preserved unless OptionChanges marks a flag as overridden.
-func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChanges) (Reply, error) {
+// Restart stops the running daemon, if any, and starts a new one with opts.
+// The caller passes freshly loaded configuration and any command-line
+// overrides, so restart always applies the current settings.
+func (s *Service) Restart(ctx context.Context, opts Options) (Reply, error) {
 	if err := opts.Validate(); err != nil {
 		return Reply{}, err
 	}
@@ -211,9 +203,8 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		return Reply{}, err
 	}
 	socket := filepath.Join(dir, socketName)
-	startOpts := opts
 
-	previous, stopErr := s.stopService(ctx, socket)
+	_, stopErr := s.stopService(ctx, socket)
 	switch {
 	case errors.Is(stopErr, ErrNotRunning):
 		if err := removeServiceDir(dir); err != nil {
@@ -238,41 +229,9 @@ func (s *Service) Restart(ctx context.Context, opts Options, changed OptionChang
 		if err != nil {
 			return Reply{}, err
 		}
-		merged := previous.Options
-		if merged.ModelDir == "" {
-			merged.ModelDir = opts.ModelDir
-		}
-		if merged.Backend == "" {
-			merged.Backend = opts.Backend
-		}
-		if merged.Input == "" {
-			merged.Input = opts.Input
-		}
-		if merged.Language == "" {
-			merged.Language = opts.Language
-		}
-		if changed.Model {
-			merged.Model = opts.Model
-		}
-		if changed.IdleTimeout {
-			merged.IdleTimeout = opts.IdleTimeout
-		}
-		if changed.Backend {
-			merged.Backend = opts.Backend
-		}
-		if changed.Input {
-			merged.Input = opts.Input
-		}
-		if changed.Language {
-			merged.Language = opts.Language
-		}
-		if err := merged.Validate(); err != nil {
-			return Reply{}, fmt.Errorf("previous service options: %w", err)
-		}
-		startOpts = merged
 	}
 
-	reply, err := s.startService(ctx, dir, startOpts)
+	reply, err := s.startService(ctx, dir, opts)
 	if err != nil {
 		if cleanupErr := removeServiceDir(dir); cleanupErr != nil {
 			return Reply{}, errors.Join(err, cleanupErr)

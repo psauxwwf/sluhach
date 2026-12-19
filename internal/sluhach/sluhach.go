@@ -40,6 +40,7 @@ func NewCommand(cfg *config.Config, output io.Writer) *cobra.Command {
 		Language:     cfg.Language,
 		Wait:         cfg.Wait,
 		Typing:       cfg.Typing,
+		ClipEnabled:  cfg.Clip.Enabled,
 		IdleTimeout:  cfg.Service.IdleTimeout,
 		PrepareInput: profiles.Prepare,
 	})

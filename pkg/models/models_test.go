@@ -35,12 +35,27 @@ func TestCatalog(t *testing.T) {
 		byName[model.Name] = model
 	}
 
+	// Ordered best to worst on the mixed Russian-English IT dictation
+	// benchmark (lower WER first, IT-term accuracy as tie-breaker).
 	required := []string{
-		"parakeet-tdt-0.6b-v3",
-		"parakeet-unified-en-0.6b",
+		"qwen3-asr-1.7b",
+		"whisper-large-v3",
 		"whisper-large-v3-turbo",
+		"parakeet-ultra",
+		"parakeet-tdt-0.6b-v3",
+		"gigaam-v4-e2e-rnnt",
+		"gigaam-multilingual-v2-e2e-rnnt",
 		"whisper-small",
 		"gigaam-v3-e2e-rnnt",
+		"parakeet-unified-en-0.6b",
+	}
+	if len(catalog) != len(required) {
+		t.Fatalf("catalog has %d models, want %d", len(catalog), len(required))
+	}
+	for i, name := range required {
+		if catalog[i].Name != name {
+			t.Errorf("catalog[%d] = %q, want %q", i, catalog[i].Name, name)
+		}
 	}
 	hex40 := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -72,7 +87,7 @@ func TestCatalog(t *testing.T) {
 		}
 	}
 
-	if DefaultModel != "parakeet-tdt-0.6b-v3" {
+	if DefaultModel != "qwen3-asr-1.7b" {
 		t.Fatalf("DefaultModel = %q", DefaultModel)
 	}
 	if _, ok := byName[DefaultModel]; !ok {
@@ -88,7 +103,11 @@ func TestCatalog(t *testing.T) {
 	if !hasLang(byName["gigaam-v3-e2e-rnnt"], "ru") {
 		t.Errorf("gigaam-v3-e2e-rnnt languages = %v, want ru", byName["gigaam-v3-e2e-rnnt"].Languages)
 	}
-	for _, name := range []string{"whisper-large-v3-turbo", "whisper-small"} {
+	for _, name := range []string{
+		"whisper-large-v3-turbo", "whisper-small", "whisper-large-v3",
+		"parakeet-ultra", "gigaam-v4-e2e-rnnt", "gigaam-multilingual-v2-e2e-rnnt",
+		"qwen3-asr-1.7b",
+	} {
 		if !hasLang(byName[name], "ru") || !hasLang(byName[name], "en") {
 			t.Errorf("%s languages missing ru/en", name)
 		}
@@ -98,6 +117,15 @@ func TestCatalog(t *testing.T) {
 	}
 	if byName["parakeet-tdt-0.6b-v3"].Capabilities.SupportsStreaming {
 		t.Errorf("parakeet-tdt-0.6b-v3 should not support streaming")
+	}
+	if !byName["qwen3-asr-1.7b"].Capabilities.SupportsLanguageDetection {
+		t.Errorf("qwen3-asr-1.7b should support language detection")
+	}
+	if byName["qwen3-asr-1.7b"].Capabilities.SupportsTimestamps {
+		t.Errorf("qwen3-asr-1.7b should not support timestamps")
+	}
+	if !byName["whisper-large-v3"].Capabilities.SupportsTranslation {
+		t.Errorf("whisper-large-v3 should support translation")
 	}
 
 	// Catalog must return an independent copy.

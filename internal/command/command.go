@@ -27,7 +27,7 @@ const (
 	recordStopped = "stopping recording"
 	copiedToClip  = "text copied to clipboard"
 	listen        = "listening"
-	typingNotice  = "typing is not available; recognized text will be copied to the clipboard"
+	typingNotice  = "typing is not available; falling back to batch recognition"
 
 	serviceStopRetryInterval = 25 * time.Millisecond
 )
@@ -87,8 +87,8 @@ type Service interface {
 	Start(ctx context.Context, opts service.Options) (service.Reply, bool, error)
 	// Stop stops the daemon.
 	Stop(ctx context.Context) error
-	// Restart stops and starts the daemon, applying changed options.
-	Restart(ctx context.Context, opts service.Options, changed service.OptionChanges) (service.Reply, error)
+	// Restart stops and starts the daemon with the given options.
+	Restart(ctx context.Context, opts service.Options) (service.Reply, error)
 }
 
 // Deps holds the dependencies of the CLI command tree. A nil clipboard
@@ -126,6 +126,9 @@ type Deps struct {
 	// Typing configures live dictation: typing recognized text into the
 	// window that has keyboard focus.
 	Typing typing.Config
+	// ClipEnabled copies recognized text to the system clipboard. When false,
+	// the clipboard is left untouched, including during live typing.
+	ClipEnabled bool
 	// Typist optionally replaces the default typing client. Nil uses the
 	// client built from Typing.
 	Typist Typist
@@ -192,6 +195,7 @@ func New(deps Deps) *cobra.Command {
 	if deps.ListInputs == nil {
 		deps.ListInputs = stt.Inputs
 	}
+	deps.Typing.PreserveClipboard = !deps.ClipEnabled
 	cmd := &command{deps: deps}
 	return cmd.rootCmd()
 }
@@ -259,7 +263,7 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 	}
 	recognize.Flags().StringVarP(&model, "model", "m", cmd.deps.Model, "model name from the catalog or path to a .gguf file/directory")
 	recognize.Flags().IntVarP(&wait, "wait", "w", cmd.deps.Wait, "Seconds of silence before stop")
-	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", false, "Do not copy recognized text to clipboard")
+	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", !cmd.deps.ClipEnabled, "Do not copy recognized text to clipboard")
 	recognize.Flags().BoolVarP(&typeOn, "type", "t", cmd.deps.Typing.Enabled, "type recognized text into the focused window (live dictation)")
 	recognize.Flags().StringVarP(&input, "input", "i", cmd.deps.Input, "microphone input device index, name or source alias (empty uses the default device)")
 	recognize.Flags().StringVarP(&language, "language", "l", cmd.deps.Language, "speech language code (\"auto\" autodetects)")
@@ -485,8 +489,8 @@ func (cmd *command) recognizePrepared(
 // runRecognizeLive records and recognizes speech in live mode: every finished
 // phrase is printed to the terminal and typed into the window that has
 // keyboard focus as soon as it is recognized. When typing is disabled or the
-// typing session fails, the command falls back to batch recognition with
-// clipboard delivery so the user still gets the text.
+// typing session fails, the command falls back to batch recognition so the
+// user still gets the text through the normal output path.
 func (cmd *command) runRecognizeLive(ctx context.Context, cfg recognizeConfig, input, language string, output io.Writer) (string, error) {
 	typist := cmd.deps.Typist
 	if typist == nil {
@@ -532,8 +536,18 @@ func (cmd *command) runRecognizeLive(ctx context.Context, cfg recognizeConfig, i
 		err = errors.Join(err, closeErr)
 	}
 	if !failed {
-		// Successful live typing: every phrase is already in the focused
-		// window, so skip both the final print and the clipboard copy.
+		// Successful live typing: every phrase is already printed and in the
+		// focused window, so skip the final print. Copy the full text to the
+		// clipboard only when clipboard copying is enabled.
+		if cfg.NoPaste || strings.TrimSpace(out) == "" {
+			return "", nil
+		}
+		if err := cmd.deps.Copy(out); err != nil {
+			return "", fmt.Errorf("copy to clipboard: %w", err)
+		}
+		if _, err := fmt.Fprintln(output, copiedToClip); err != nil {
+			return "", fmt.Errorf("write output: %w", err)
+		}
 		return "", nil
 	}
 	if out == "" {

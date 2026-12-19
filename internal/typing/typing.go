@@ -37,6 +37,9 @@ const (
 	// portalCacheDir and portalTokenFile must match TOKEN_PATH in portal.js.
 	portalCacheDir  = "sluhach"
 	portalTokenFile = "portal-restore-token"
+	// preserveClipboardArg tells portal.js to restore the previous clipboard
+	// after each pasted segment.
+	preserveClipboardArg = "preserve-clipboard"
 )
 
 //go:embed portal.js
@@ -46,6 +49,9 @@ var portalScript string
 type Config struct {
 	// Enabled turns live typing into the focused window on or off.
 	Enabled bool
+	// PreserveClipboard restores the previous clipboard contents after each
+	// pasted segment instead of leaving recognized text there.
+	PreserveClipboard bool
 }
 
 // Typist sends recognized text to the focused window.
@@ -101,7 +107,7 @@ func ClearRestoreToken() error {
 }
 
 // Start launches the helper and creates the portal session. A failure to
-// start is not fatal: callers can fall back to clipboard delivery.
+// start is not fatal: callers can fall back to batch recognition.
 func (c *Client) Start(ctx context.Context) error {
 	if !c.cfg.Enabled {
 		return errors.New("typing is disabled")
@@ -110,7 +116,11 @@ func (c *Client) Start(ctx context.Context) error {
 	if _, err := exec.LookPath(gjsCommand); err != nil {
 		return fmt.Errorf("typing: gjs is not installed: %w", err)
 	}
-	cmd := exec.Command(gjsCommand, "-c", portalScript)
+	args := []string{"-c", portalScript}
+	if c.cfg.PreserveClipboard {
+		args = append(args, preserveClipboardArg)
+	}
+	cmd := exec.Command(gjsCommand, args...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

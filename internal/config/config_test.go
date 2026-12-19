@@ -46,6 +46,7 @@ func TestDefaultConfigYAMLMatchesDefaults(t *testing.T) {
 		Language:   "ru",
 		Wait:       3,
 		Typing:     typing.Config{Enabled: true},
+		Clip:       Clip{Enabled: false},
 		Pactl: Pactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -204,6 +205,10 @@ input: headset
 sources:
   laptop: "Starship/Matisse Analog"
   headset: "Nothing Ear (3)"
+typing:
+  enabled: false
+clip:
+  enabled: true
 pactl:
   enabled: false
   command: /usr/bin/pactl
@@ -222,7 +227,8 @@ service:
 				Backend:  transcribe.BackendVulkan,
 				Language: "en-us",
 				Wait:     8,
-				Typing:   typing.Config{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: true},
 				Input:    "headset",
 				Sources: map[string]string{
 					"laptop":  "Starship/Matisse Analog",
@@ -272,11 +278,17 @@ service:
 				inputEnv:       "laptop",
 				waitEnv:        "7",
 				idleTimeoutEnv: "5m",
+				typingEnv:      "false",
+				clipEnv:        "true",
 			},
 			content: `model: yaml-model
 backend: vulkan
 language: ru
 wait: 5
+typing:
+  enabled: true
+clip:
+  enabled: false
 service:
   idle_timeout: 1m
 `,
@@ -289,7 +301,8 @@ service:
 				Language: "auto",
 				Input:    "laptop",
 				Wait:     7,
-				Typing:   typing.Config{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: true},
 				Pactl: Pactl{
 					Enabled:         true,
 					Command:         "pactl",
@@ -354,6 +367,12 @@ service:
 			env:         map[string]string{waitEnv: "soon"},
 			home:        "/home/test",
 			wantErrText: waitEnv,
+		},
+		{
+			name:        "invalid env clip",
+			env:         map[string]string{clipEnv: "sometimes"},
+			home:        "/home/test",
+			wantErrText: clipEnv,
 		},
 		{
 			name:        "home error with default dir",

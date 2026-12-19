@@ -46,6 +46,10 @@ type liveDetector struct {
 	phraseStart   time.Time
 	lastSpeechEnd time.Time
 	emitted       bool
+	// commitAt is the time up to which the last completed phrase is
+	// committed. It is captured when the phrase ends so speech from the next
+	// phrase in the same audio chunk is not cut off.
+	commitAt time.Time
 }
 
 func newLiveDetector(threshold float32, wait time.Duration) *liveDetector {
@@ -78,6 +82,7 @@ func (d *liveDetector) feed(samples []float32, now time.Time) (phraseEnd bool, s
 			d.emitted = false
 			if d.maxPhrase > 0 && windowEnd.Sub(d.phraseStart) >= d.maxPhrase {
 				d.emitted = true
+				d.commitAt = windowEnd
 				phraseEnd = true
 			}
 			continue
@@ -88,6 +93,7 @@ func (d *liveDetector) feed(samples []float32, now time.Time) (phraseEnd bool, s
 		gap := windowEnd.Sub(d.lastSpeechEnd)
 		if !d.emitted && gap >= d.phraseSilence {
 			d.emitted = true
+			d.commitAt = d.lastSpeechEnd.Add(defaultPhraseMargin)
 			phraseEnd = true
 		}
 		if gap >= d.wait {
@@ -97,9 +103,9 @@ func (d *liveDetector) feed(samples []float32, now time.Time) (phraseEnd bool, s
 	return phraseEnd, false
 }
 
-// commitTime returns the time up to which the current phrase is complete.
+// commitTime returns the time up to which the completed phrase is complete.
 func (d *liveDetector) commitTime() time.Time {
-	return d.lastSpeechEnd.Add(defaultPhraseMargin)
+	return d.commitAt
 }
 
 // speechSinceEmit reports whether new speech was detected after the last
@@ -178,7 +184,6 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 	var (
 		segment  []float32
 		segStart time.Time
-		started  bool
 		texts    []string
 	)
 
@@ -189,6 +194,9 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 			return
 		}
 		cut := max(min(int(int64(ld.commitTime().Sub(segStart))*int64(sampleRate)/int64(time.Second)), len(segment)), 0)
+		if cut == 0 {
+			return
+		}
 		text, err := s.transcribe(ctx, model, segment[:cut], caps, opts.Language)
 		if err == nil {
 			if text = strings.TrimSpace(text); text != "" {
@@ -197,6 +205,7 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 			}
 		}
 		segment = segment[cut:]
+		segStart = segStart.Add(samplesDuration(cut))
 	}
 	// accept appends a chunk, emits a finished phrase and reports whether
 	// recording should stop.
@@ -211,9 +220,8 @@ func (s *Recognizer) recordLive(ctx context.Context, model *transcribe.Model, ca
 			limitReached = true
 		}
 		if len(accepted) > 0 {
-			if !started {
+			if len(segment) == 0 {
 				segStart = chunk.at.Add(-samplesDuration(len(chunk.samples)))
-				started = true
 			}
 			segment = append(segment, accepted...)
 			acceptedEnd := chunk.at.Add(-samplesDuration(len(chunk.samples) - len(accepted)))

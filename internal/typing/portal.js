@@ -22,7 +22,11 @@ const KEY_LEFTSHIFT = 42;
 const KEY_V = 47;
 const KEY_INTERVAL_US = 3000;
 const PASTE_DELAY_US = 20000;
+// RESTORE_DELAY_US gives the focused application time to request the pasted
+// clipboard contents before the previous contents are restored.
+const RESTORE_DELAY_US = 100000;
 const REQUEST_TIMEOUT_MS = 30000;
+const PRESERVE_CLIPBOARD_ARG = 'preserve-clipboard';
 
 // RemoteDesktop session persistence. The token is single-use; a fresh token
 // is returned by Start and written back immediately.
@@ -74,15 +78,113 @@ function saveToken(token) {
     }
 }
 
-function copyToClipboard(text) {
+function decodeBytes(bytes) {
+    if (!bytes || bytes.length === 0) {
+        return '';
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.get_data());
+}
+
+function copyBytesToClipboard(data, type) {
+    const args = ['wl-copy'];
+    if (type) {
+        args.push('-t', type);
+    }
+    // wl-copy forks a background process that may inherit stderr, so avoid
+    // STDERR_PIPE: communicate() would wait for the forked owner to exit.
     const proc = Gio.Subprocess.new(
-        ['wl-copy'],
+        args,
         Gio.SubprocessFlags.STDIN_PIPE |
         Gio.SubprocessFlags.STDOUT_SILENCE |
         Gio.SubprocessFlags.STDERR_SILENCE);
-    const [ok, , stderr] = proc.communicate_utf8(text, null);
+    const [ok] = proc.communicate(new GLib.Bytes(data), null);
     if (!ok) {
-        throw new Error(`wl-copy failed: ${stderr || 'unknown error'}`);
+        throw new Error('wl-copy failed');
+    }
+}
+
+function copyToClipboard(text) {
+    copyBytesToClipboard(new TextEncoder().encode(text), '');
+}
+
+// chooseClipboardType prefers plain UTF-8 text when the clipboard offers it,
+// otherwise returns the first advertised MIME type.
+function chooseClipboardType(types) {
+    for (const preferred of ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']) {
+        if (types.includes(preferred)) {
+            return preferred;
+        }
+    }
+    return types.length > 0 ? types[0] : '';
+}
+
+// isPlainTextType reports whether type is a standard plain-text MIME type.
+function isPlainTextType(type) {
+    return type === 'text/plain;charset=utf-8' ||
+        type === 'UTF8_STRING' ||
+        type === 'STRING' ||
+        type === 'TEXT' ||
+        type === 'text/plain';
+}
+
+// readClipboard snapshots the current Wayland clipboard. It returns null when
+// no clipboard selection exists.
+function readClipboard() {
+    const probe = Gio.Subprocess.new(
+        ['wl-paste', '--list-types'],
+        Gio.SubprocessFlags.STDOUT_PIPE |
+        Gio.SubprocessFlags.STDERR_SILENCE);
+    const [listed, typesOut] = probe.communicate(null, null);
+    if (!listed) {
+        return null;
+    }
+    let types;
+    try {
+        types = decodeBytes(typesOut)
+            .split('\n')
+            .map((value) => value.trim())
+            .filter((value) => value !== '');
+    } catch (err) {
+        return null;
+    }
+    const type = chooseClipboardType(types);
+    if (!type) {
+        return null;
+    }
+    const args = ['wl-paste', '-t', type];
+    if (isPlainTextType(type)) {
+        args.push('--no-newline');
+    }
+    const reader = Gio.Subprocess.new(
+        args,
+        Gio.SubprocessFlags.STDOUT_PIPE |
+        Gio.SubprocessFlags.STDERR_PIPE);
+    const [read, stdout, stderr] = reader.communicate(null, null);
+    if (!read) {
+        throw new Error(`wl-paste failed: ${decodeBytes(stderr) || 'unknown error'}`);
+    }
+    return {
+        type,
+        data: stdout ? stdout.get_data() : new Uint8Array(0),
+    };
+}
+
+function restoreClipboard(saved) {
+    if (!saved) {
+        const proc = Gio.Subprocess.new(
+            ['wl-copy', '--clear'],
+            Gio.SubprocessFlags.STDOUT_SILENCE |
+            Gio.SubprocessFlags.STDERR_SILENCE);
+        const [ok] = proc.communicate(null, null);
+        if (!ok) {
+            log('sluhach: cannot clear clipboard');
+        }
+        return;
+    }
+    try {
+        copyBytesToClipboard(saved.data, saved.type);
+    } catch (err) {
+        log(`sluhach: cannot restore clipboard: ${err.message}`);
     }
 }
 
@@ -196,6 +298,7 @@ function main() {
         sendKeycode(KEY_LEFTCTRL, KEY_RELEASED);
     }
 
+    const preserveClipboard = ARGV.includes(PRESERVE_CLIPBOARD_ARG);
     const input = new Gio.DataInputStream({
         base_stream: new GioUnix.InputStream({ fd: 0, close_fd: false }),
     });
@@ -226,10 +329,15 @@ function main() {
             continue;
         }
         try {
+            const saved = preserveClipboard ? readClipboard() : null;
             copyToClipboard(segment);
             GLib.usleep(PASTE_DELAY_US);
             paste();
             GLib.usleep(KEY_INTERVAL_US);
+            if (preserveClipboard) {
+                GLib.usleep(RESTORE_DELAY_US);
+                restoreClipboard(saved);
+            }
         } catch (err) {
             fail('cannot paste segment', err);
         }

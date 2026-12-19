@@ -5,10 +5,11 @@ Simple speech‑to‑text CLI tool based on
 
 `sluhach` records audio from your default or selected microphone, recognizes
 speech locally in batch mode using GGUF models from
-[huggingface.co/handy-computer](https://huggingface.co/handy-computer), and
-copies recognized text to the clipboard. Recording stops automatically after a
-period of silence detected in Go. It also includes commands to manage local and
-downloadable models and a background service that keeps a model warm in memory.
+[huggingface.co/handy-computer](https://huggingface.co/handy-computer), and can
+type or copy recognized text to the clipboard. Recording stops automatically
+after a period of silence detected in Go. It also includes commands to manage
+local and downloadable models and a background service that keeps a model warm
+in memory.
 
 ## Features
 
@@ -17,12 +18,15 @@ downloadable models and a background service that keeps a model warm in memory.
 - Live dictation: recognized phrases are printed as they are recognized and
   typed into the window that currently has keyboard focus (`--type`)
 - YAML configuration in `~/.config/sluhach/sluhach.yaml` for microphone
-  sources, language, backend, `pactl` integration and service settings
+  sources, language, backend, typing, clipboard, `pactl` integration and
+  service settings
 - Automatic Bluetooth profile switching when recording from a Bluetooth headset
   in A2DP mode: switch to a headset profile with a microphone before recording
   and restore the previous profile afterwards
 - Fully local batch recognition with transcribe.cpp and GGUF models (no external
   API calls)
+- Leading and trailing silence is trimmed before decoding with Whisper models to
+  reduce subtitle-credit hallucinations on silent audio
 - Automatic stop after a period of silence
 - Stop recording early by running `sluhach recognize` again (or pressing the same
   keybinding)
@@ -110,9 +114,10 @@ RUNPATH entry. `task release` does this packaging automatically.
 ## GNOME keybinding (gsettings)
 
 You can bind `sluhach recognize` to a GNOME keyboard shortcut. Recognition
-copies the result to the clipboard, so it works without a terminal window. Use
-an absolute path to the binary in the command; GNOME starts shortcuts with a
-minimal `PATH`.
+types the result into the focused window by default (or copies it to the
+clipboard when `clip.enabled` is `true`), so it works without a terminal
+window. Use an absolute path to the binary in the command; GNOME starts
+shortcuts with a minimal `PATH`.
 
 The shortcut works as a toggle: press it once to start recording, then press it
 again while recording is active to stop the recording immediately and recognize
@@ -183,7 +188,7 @@ If the file does not exist, `sluhach` creates it with the defaults shown below:
 
 ```yaml
 model_dir: ~/.local/share/sluhach
-model: parakeet-tdt-0.6b-v3
+model: qwen3-asr-1.7b
 backend: auto
 language: ru
 wait: 3
@@ -200,6 +205,11 @@ sources: {}
 # Live dictation: type recognized phrases into the focused window.
 typing:
   enabled: true
+
+# Clipboard: copy recognized text to the system clipboard.
+# When disabled, live typing restores the previous clipboard contents.
+clip:
+  enabled: false
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -226,7 +236,7 @@ Fields:
 - `model_dir` – models directory. Default: `~/.local/share/sluhach` (created
   on start). `~` is expanded.
 - `model` – default model name from the catalog or a path to a `.gguf`
-  file/directory. Default: `parakeet-tdt-0.6b-v3`.
+  file/directory. Default: `qwen3-asr-1.7b`.
 - `backend` – transcribe.cpp compute backend: `auto` (default), `cpu`,
   `vulkan`, `cuda` or `metal`. `auto` probes available GPU devices and falls
   back to CPU when none initializes. Unknown values fail at startup. The
@@ -243,7 +253,12 @@ Fields:
   Any source name can be used as `input` or with `--input NAME`.
 - `typing.enabled` – enable live dictation: type recognized phrases into the
   window that has keyboard focus (`true` by default). When typing is
-  unavailable, the recognized text is copied to the clipboard instead.
+  unavailable, the command falls back to batch recognition.
+- `clip.enabled` – copy recognized text to the system clipboard (`false` by
+  default). When `true`, live dictation also copies the full recognized text
+  at the end of the session. When `false`, the clipboard is left unchanged,
+  including during live dictation, where the previous clipboard contents are
+  restored after each pasted phrase.
 - `pactl.enabled` – enable or disable all `pactl` calls (`true` by default).
   When disabled, Bluetooth profile switching is skipped.
 - `pactl.command` – `pactl` executable name or path. Default: `pactl`.
@@ -272,6 +287,8 @@ file; CLI flags take precedence over both):
 - `SLUHACH_LANGUAGE` – speech recognition language hint.
 - `SLUHACH_WAIT` – default silence wait in seconds.
 - `SLUHACH_TYPING` – enable or disable live dictation (`true` by default).
+- `SLUHACH_CLIP` – enable or disable copying recognized text to the clipboard
+  (`false` by default).
 - `SLUHACH_IDLE_TIMEOUT` – service idle timeout.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` – standard proxy variables used when
   downloading models.
@@ -314,12 +331,13 @@ The `recognize` command records from the default or selected microphone and
 recognizes speech in live mode: each recognized phrase is printed and typed
 into the window that has keyboard focus as soon as it is recognized. With
 `--type=false` the command falls back to batch recognition and delivers the
-full text through the terminal and the clipboard.
+full text through the terminal and, when `clip.enabled` is `true`, to the
+clipboard.
 
 By default it:
 
 - Uses the model configured in `~/.config/sluhach/sluhach.yaml` (default:
-  `parakeet-tdt-0.6b-v3`)
+  `qwen3-asr-1.7b`)
 - Records from the configured `input` device or source alias, or from the
   system default input device when empty
 - Recognizes speech in the configured language (default: `ru`; use
@@ -327,14 +345,15 @@ By default it:
 - Types each recognized phrase into the window that currently has keyboard
   focus while you dictate (live dictation, `--type`). On the first run the
   xdg-desktop-portal asks for remote-control permission once; the session is
-  remembered for later runs. When typing is unavailable, the recognized text
-  is copied to the clipboard instead
+  remembered for later runs. When typing is unavailable, the command falls
+  back to batch recognition
 - Stops recording after several seconds of silence (configurable with `wait` or
   `--wait`)
 - Stops recording early when `sluhach recognize` is run again while recording,
   or on `Ctrl+C`, and recognizes the audio captured so far
 - Prints the recognized text to the terminal
-- Copies the recognized text to the clipboard
+- Copies the recognized text to the clipboard when `clip.enabled` is `true`
+  (disabled by default; the clipboard stays untouched when `false`)
 
 ### Examples
 
@@ -346,7 +365,7 @@ sluhach recognize
 ```
 
 Disable live dictation and deliver the full recognized text through the
-terminal and the clipboard:
+terminal (and the clipboard when `clip.enabled` is `true`):
 
 ```bash
 sluhach recognize --type=false
@@ -435,7 +454,7 @@ before the command exits.
 - `-m, --model string` – model name from the catalog (for example
   `parakeet-tdt-0.6b-v3`, `whisper-small`, `gigaam-v3-e2e-rnnt`) or a path to a
   `.gguf` file or directory
-  - Default: configured `model` (`parakeet-tdt-0.6b-v3`)
+  - Default: configured `model` (`qwen3-asr-1.7b`)
 - `-w, --wait int` – seconds of silence before recording stops
   - Default: configured `wait` (`3`)
 - `-i, --input string` – microphone input device index, name, or a source alias
@@ -447,10 +466,12 @@ before the command exits.
 - `-t, --type` – live dictation: print each recognized phrase and type it into
   the window that has keyboard focus. Default: configured `typing.enabled`
   (`true`); pass `--type=false` to disable. When typing is unavailable, the
-  recognized text is copied to the clipboard instead
+  command falls back to batch recognition
 - `--list-inputs` – list available input devices with PortAudio indices, host
   APIs and names, then exit
-- `--no-paste` – do not copy recognized text to the clipboard
+- `--no-paste` – do not copy recognized text to the clipboard. Defaults to
+  `true` when `clip.enabled` is `false`; pass `--no-paste=false` to copy even
+  when clipboard copying is disabled in the config
 - `--cpu-only` – force the CPU backend (global flag, overrides the configured
   `backend`)
 
@@ -485,9 +506,10 @@ recording is active stops capture immediately and transcribes the audio
 captured so far; the second invocation prints `stopping recording` and exits,
 while the first one handles the result. Pressing `Ctrl+C` in the first
 invocation also stops capture, transcribes the audio captured so far, prints
-and copies the result, and exits without an error. When recognition finishes,
-you will see the recognized text in the terminal and, unless `--no-paste` is
-used, a message confirming that the text was copied to the clipboard.
+the result (and copies it when clipboard copying is enabled), and exits without
+an error. When recognition finishes, you will see the recognized text in the
+terminal and, when the text is copied to the clipboard, a message confirming
+it.
 
 If the background service is running (see `sluhach service`), recognition is
 performed by the service using its warm model. Without an explicit `-m` flag
@@ -527,15 +549,17 @@ Commands:
   restarting it.
 - `sluhach service stop` – stop the daemon and remove its private runtime
   directory.
-- `sluhach service restart` – restart the daemon. Options from the previous run
-  are preserved unless `--model`, `--idle-timeout`, `--input`, `--language` or
-  `--cpu-only` is passed explicitly.
+- `sluhach service restart` – restart the daemon and apply the current
+  configuration file (`model`, `backend`, `input`, `language`,
+  `service.idle_timeout`, model directory). Any flags passed explicitly
+  (`--model`, `--idle-timeout`, `--input`, `--language`, `--cpu-only`) override
+  the corresponding configured values for this restart.
 
 Flags (persistent for all `service` subcommands):
 
 - `-m, --model string` – model name from the catalog or path to a `.gguf`
   file/directory to preload into memory
-  - Default: configured `model` (`parakeet-tdt-0.6b-v3`)
+  - Default: configured `model` (`qwen3-asr-1.7b`)
 - `--idle-timeout duration` – unload the model after this idle period
   - Default: configured `service.idle_timeout` (`30m`)
 - `-i, --input string` – default microphone input device index, name or source
@@ -585,13 +609,20 @@ in the binary and requires no network access.
 sluhach models available
 ```
 
-It includes five GGUF models:
+It includes ten GGUF models, ordered from best to worst on a mixed
+Russian-English IT dictation benchmark (lower WER first, IT-term accuracy as
+tie-breaker):
 
-- `parakeet-tdt-0.6b-v3` – default; fast and accurate multilingual model
-- `parakeet-unified-en-0.6b` – best all‑around choice for English dictation
-- `whisper-large-v3-turbo` – accurate in many languages, slow without a GPU
-- `whisper-small` – wide language support in a relatively small model
-- `gigaam-v3-e2e-rnnt` – best for Russian dictation; English may be unreliable
+1. `qwen3-asr-1.7b` – default; accurate multilingual model with automatic language detection
+2. `whisper-large-v3` – more accurate Whisper for multilingual dictation with a GPU
+3. `whisper-large-v3-turbo` – accurate in many languages, slow without a GPU
+4. `parakeet-ultra` – accurate multilingual upgrade to Parakeet TDT 0.6B v3
+5. `parakeet-tdt-0.6b-v3` – fast and accurate multilingual model
+6. `gigaam-v4-e2e-rnnt` – best Russian and English accuracy in a compact model
+7. `gigaam-multilingual-v2-e2e-rnnt` – most accurate GigaAM for Russian; covers 21 languages
+8. `whisper-small` – wide language support in a relatively small model
+9. `gigaam-v3-e2e-rnnt` – fast Russian dictation model
+10. `parakeet-unified-en-0.6b` – best all‑around choice for English dictation
 
 The output is a table with:
 

@@ -43,13 +43,14 @@ const (
 	waitEnv        = "SLUHACH_WAIT"
 	idleTimeoutEnv = "SLUHACH_IDLE_TIMEOUT"
 	typingEnv      = "SLUHACH_TYPING"
+	clipEnv        = "SLUHACH_CLIP"
 )
 
 const defaultConfigYAML = `# sluhach configuration file.
 # Missing values use the defaults shown below.
 
 model_dir: ~/.local/share/sluhach
-model: parakeet-tdt-0.6b-v3
+model: qwen3-asr-1.7b
 backend: auto
 language: ru
 wait: 3
@@ -66,6 +67,11 @@ sources: {}
 # Live dictation: type recognized phrases into the focused window.
 typing:
   enabled: true
+
+# Clipboard: copy recognized text to the system clipboard.
+# When disabled, live typing restores the previous clipboard contents.
+clip:
+  enabled: false
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -87,6 +93,12 @@ service:
   runtime_dir: ""
   idle_timeout: 30m
 `
+
+// Clip configures copying recognized text to the system clipboard.
+type Clip struct {
+	// Enabled turns copying recognized text to the clipboard on or off.
+	Enabled bool
+}
 
 // Pactl configures PulseAudio/PipeWire integration. Set Enabled to false to
 // disable all pactl calls.
@@ -131,6 +143,8 @@ type Config struct {
 	// Typing configures live dictation: typing recognized text into the
 	// window that has keyboard focus.
 	Typing typing.Config
+	// Clip configures copying recognized text to the system clipboard.
+	Clip Clip
 	// Pactl configures PulseAudio/PipeWire integration.
 	Pactl Pactl
 	// Service configures the background service.
@@ -146,11 +160,16 @@ type fileConfig struct {
 	Input    string            `yaml:"input"`
 	Sources  map[string]string `yaml:"sources"`
 	Typing   fileTyping        `yaml:"typing"`
+	Clip     fileClip          `yaml:"clip"`
 	Pactl    filePactl         `yaml:"pactl"`
 	Service  fileService       `yaml:"service"`
 }
 
 type fileTyping struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+type fileClip struct {
 	Enabled bool `yaml:"enabled"`
 }
 
@@ -177,6 +196,7 @@ func defaultFileConfig() fileConfig {
 		Wait:     DefaultWait,
 		Sources:  map[string]string{},
 		Typing:   fileTyping{Enabled: true},
+		Clip:     fileClip{Enabled: false},
 		Pactl: filePactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -334,6 +354,13 @@ func applyEnv(raw *fileConfig, lookup func(string) string) error {
 		}
 		raw.Typing.Enabled = enabled
 	}
+	if value := strings.TrimSpace(lookup(clipEnv)); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", clipEnv, err)
+		}
+		raw.Clip.Enabled = enabled
+	}
 	return nil
 }
 
@@ -399,6 +426,7 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 		Language:   language,
 		Wait:       raw.Wait,
 		Typing:     typingCfg,
+		Clip:       Clip{Enabled: raw.Clip.Enabled},
 		Pactl:      pactl,
 		Service: Service{
 			RuntimeDir:  runtimeDir,

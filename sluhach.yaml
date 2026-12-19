@@ -1,0 +1,46 @@
+# sluhach configuration file.
+# Missing values use the defaults shown below.
+
+model_dir: ~/.local/share/sluhach
+model: qwen3-asr-1.7b
+backend: auto
+language: ru
+wait: 3
+
+# Default microphone input: PortAudio index/name or a key from sources.
+# Empty selects the system default input device.
+input: ""
+
+# Named microphone sources. They can be used as "input" or with --input NAME.
+sources: {}
+#  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
+#  headset: "Nothing Ear (3)"
+
+# Live dictation: type recognized phrases into the focused window.
+typing:
+  enabled: true
+
+# Clipboard: copy recognized text to the system clipboard.
+# When disabled, live typing restores the previous clipboard contents.
+clip:
+  enabled: false
+
+# PulseAudio/PipeWire integration for Bluetooth headset profile switching.
+pactl:
+  enabled: true
+  command: pactl
+  source_prefix: bluez_input.
+  card_prefix: bluez_card.
+  default_sources:
+    - default
+    - pipewire
+    - sysdefault
+  headset_profiles:
+    - headset-head-unit
+    - headset-head-unit-cvsd
+
+# Background warm-model service.
+service:
+  # Empty uses the system temporary directory.
+  runtime_dir: ""
+  idle_timeout: 30m
