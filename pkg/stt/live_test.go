@@ -59,7 +59,7 @@ func TestRecognizeLiveKeepsNextPhraseStart(t *testing.T) {
 
 	capture := &fakeCapture{chunks: chunks}
 	session := &fakeSession{texts: []string{"first", "second"}}
-	s := New("")
+	s := NewWithBackend("", "")
 	s.newCapture = func(string) audioCapture { return capture }
 	s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
 		return transcribe.Capabilities{}, nil
@@ -187,7 +187,7 @@ func TestRecognizeLive(t *testing.T) {
 			}()
 			capture := &fakeCapture{chunks: tt.chunks, startedCh: startedCh}
 			session := &fakeSession{texts: tt.texts, err: tt.sessionErr}
-			s := New("")
+			s := NewWithBackend("", "")
 			s.newCapture = func(string) audioCapture { return capture }
 			s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
 				return transcribe.Capabilities{}, nil

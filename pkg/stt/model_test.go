@@ -98,7 +98,7 @@ func TestResolveModelPath(t *testing.T) {
 }
 
 func TestLoadModelValidationErrors(t *testing.T) {
-	s := New(t.TempDir())
+	s := NewWithBackend(t.TempDir(), "")
 	if _, err := s.LoadModel(""); err == nil || !contains(err.Error(), "empty") {
 		t.Fatalf("LoadModel(\"\") error = %v, want empty-name error", err)
 	}

@@ -40,18 +40,12 @@ func TestParseBackend(t *testing.T) {
 	}
 }
 
-func TestABIAndVersion(t *testing.T) {
+func TestABI(t *testing.T) {
 	if err := globalInit(); err != nil {
 		t.Fatalf("globalInit() error = %v", err)
 	}
 	if err := verifyABI(); err != nil {
 		t.Fatalf("verifyABI() error = %v", err)
-	}
-	if got := Version(); got != "0.6.0" {
-		t.Fatalf("Version() = %q, want %q", got, "0.6.0")
-	}
-	if got := VersionCommit(); got == "" {
-		t.Fatal("VersionCommit() is empty")
 	}
 }
 
@@ -102,9 +96,6 @@ func TestModelNilAndFreed(t *testing.T) {
 	var nilModel *Model
 	if got := nilModel.Architecture(); got != "" {
 		t.Fatalf("nil Model.Architecture() = %q, want empty", got)
-	}
-	if got := nilModel.Backend(); got != "" {
-		t.Fatalf("nil Model.Backend() = %q, want empty", got)
 	}
 	if _, err := nilModel.Capabilities(); err == nil {
 		t.Fatal("nil Model.Capabilities() succeeded, want error")
@@ -181,12 +172,6 @@ func TestIntegrationModel(t *testing.T) {
 	if arch := model.Architecture(); arch == "" {
 		t.Fatal("Architecture() is empty")
 	}
-	if backend := model.Backend(); backend != "cpu" {
-		t.Fatalf("Backend() = %q, want %q", backend, "cpu")
-	}
-	if variant := model.Variant(); variant == "" {
-		t.Log("Variant() is empty")
-	}
 	caps, err := model.Capabilities()
 	if err != nil {
 		t.Fatalf("Capabilities() error = %v", err)
@@ -206,6 +191,6 @@ func TestIntegrationModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Transcribe(silence) error = %v", err)
 	}
-	t.Logf("arch=%q variant=%q backend=%q langs=%d text=%q",
-		model.Architecture(), model.Variant(), model.Backend(), len(caps.Languages), text)
+	t.Logf("arch=%q langs=%d text=%q",
+		model.Architecture(), len(caps.Languages), text)
 }

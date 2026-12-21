@@ -262,18 +262,6 @@ func cString(p *C.char) string {
 	return C.GoString(p)
 }
 
-// Version returns the runtime version of libtranscribe (for example
-// "0.6.0"). It must match the pinned header version.
-func Version() string {
-	return cString(C.transcribe_version())
-}
-
-// VersionCommit returns the git commit libtranscribe was built from, or
-// "unknown" when the build carried no git metadata.
-func VersionCommit() string {
-	return cString(C.transcribe_version_commit())
-}
-
 // Capabilities describes the semantic properties of a loaded model.
 type Capabilities struct {
 	// NativeSampleRate is the input sample rate expected by the model.
@@ -366,35 +354,6 @@ func (m *Model) Architecture() string {
 		return ""
 	}
 	return cString(C.transcribe_model_arch_string(m.ptr))
-}
-
-// Variant returns the model variant string. It returns an empty string if the
-// model is nil, freed, or carries no variant identifier.
-func (m *Model) Variant() string {
-	if m == nil {
-		return ""
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.ptr == nil {
-		return ""
-	}
-	return cString(C.transcribe_model_variant_string(m.ptr))
-}
-
-// Backend returns the runtime backend bound to the model, normalized to
-// lower case (for example "cpu", "vulkan" or "cuda"). It returns an empty
-// string if the model is nil or freed.
-func (m *Model) Backend() string {
-	if m == nil {
-		return ""
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.ptr == nil {
-		return ""
-	}
-	return strings.ToLower(cString(C.transcribe_model_backend(m.ptr)))
 }
 
 // Capabilities returns the model capabilities. Strings and slices are copied

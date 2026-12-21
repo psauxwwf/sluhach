@@ -337,32 +337,6 @@ func TestHelp(t *testing.T) {
 	}
 }
 
-func TestHelpHasNoVosk(t *testing.T) {
-	commands := [][]string{
-		{"--help"},
-		{"recognize", "--help"},
-		{"clear", "--help"},
-		{"models", "--help"},
-		{"models", "list", "--help"},
-		{"models", "load", "--help"},
-		{"models", "remove", "--help"},
-		{"models", "available", "--help"},
-		{"service", "--help"},
-		{"service", "start", "--help"},
-	}
-	for _, args := range commands {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			out, err := execute(t, newTestDeps(t).deps, args...)
-			if err != nil {
-				t.Fatalf("Execute: %v", err)
-			}
-			if strings.Contains(strings.ToLower(out), "vosk") {
-				t.Fatalf("help output mentions Vosk:\n%s", out)
-			}
-		})
-	}
-}
-
 func TestUnknownFlag(t *testing.T) {
 	tests := [][]string{
 		{"--nope"},

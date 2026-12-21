@@ -16,7 +16,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"sluhach/internal/typing"
-	"sluhach/pkg/fs"
 	"sluhach/pkg/models"
 	"sluhach/pkg/transcribe"
 )
@@ -226,10 +225,10 @@ func New() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := fs.MkdirAll(cfg.ModelDir); err != nil {
+	if err := os.MkdirAll(cfg.ModelDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create model dir %q: %w", cfg.ModelDir, err)
 	}
-	if err := fs.MkdirAll(cfg.Service.RuntimeDir); err != nil {
+	if err := os.MkdirAll(cfg.Service.RuntimeDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create runtime dir %q: %w", cfg.Service.RuntimeDir, err)
 	}
 	return &cfg, nil
@@ -267,7 +266,7 @@ func ensureConfigFile(path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("stat config %q: %w", path, err)
 	}
-	if err := fs.MkdirAll(filepath.Dir(path)); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

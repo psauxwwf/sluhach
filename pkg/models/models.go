@@ -14,8 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"sluhach/pkg/fs"
 )
 
 const (
@@ -232,7 +230,7 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 
 	dirPath := filepath.Join(m.modelDir, name)
 	if info, err := os.Lstat(dirPath); err == nil && info.IsDir() {
-		if err := fs.RemoveAll(dirPath); err != nil {
+		if err := os.RemoveAll(dirPath); err != nil {
 			return fmt.Errorf("remove model %q: %w", name, err)
 		}
 		return nil
@@ -275,7 +273,7 @@ func (m *Manager) Clear(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := fs.RemoveAll(filepath.Join(m.modelDir, entry.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(m.modelDir, entry.Name())); err != nil {
 			return fmt.Errorf("remove model %q: %w", entry.Name(), err)
 		}
 	}

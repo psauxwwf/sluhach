@@ -155,7 +155,7 @@ func newTestRecognizer(
 	caps transcribe.Capabilities,
 	session transcriptionSession,
 ) (*Recognizer, *int) {
-	s := New("")
+	s := NewWithBackend("", "")
 	s.newCapture = func(input string) audioCapture {
 		capture.input = input
 		return capture
