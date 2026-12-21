@@ -48,8 +48,8 @@ All build and check commands are Taskfile tasks:
 task check   # go vet, go fmt, go fix (local dependencies required)
 task test    # task check + go test + go test -race (local dependencies required)
 task build   # build ./bin/sluhach and its libraries in Docker
-task build:internal # build locally using installed development dependencies
-task release # task build + package bin/sluhach-<version>-linux-amd64.tar.gz
+task build:go # build locally using installed development dependencies
+task release VERSION=v1.2.3 # task build + package bin/sluhach_linux_amd64.tar.gz + publish GitHub release
 ```
 
 `task build` requires Task, Docker and Docker Compose, but does not require Go
@@ -62,7 +62,7 @@ on the next run.
 
 For local builds, install Go 1.27.5 or newer, Task, a C compiler, `pkg-config`, PortAudio
 development files (`portaudio-devel` on Fedora or `portaudio19-dev` on
-Debian/Ubuntu), `curl`, and binutils. Then use `task build:internal`.
+Debian/Ubuntu), `curl`, and binutils. Then use `task build:go`.
 
 The build produces `./bin/sluhach` and copies `libtranscribe.so` and all
 `libggml*.so*` modules next to it. The binary
@@ -75,10 +75,13 @@ The target system still needs compatible PortAudio and C++ runtime libraries.
 
 ## Release archive
 
-`task release` builds the binary and packages a relocatable archive
-`bin/sluhach-<version>-linux-amd64.tar.gz`. The archive contains:
+`task release VERSION=v1.2.3` builds the binary, packages a relocatable archive
+`bin/sluhach_linux_amd64.tar.gz`, and publishes it with `gh release create`
+against the current commit (`--target "$(git rev-parse HEAD)"`,
+`--generate-notes`). The task requires `VERSION` to be passed explicitly and
+the GitHub CLI (`gh`) to be installed and authenticated. The archive contains:
 
-- `sluhach` – the CLI binary
+- `sluhach` – the CLI binary with `v1.2.3` embedded via `-ldflags`
 - `libtranscribe.so` and all `libggml*.so*` backend modules from
   `third_party/transcribe/lib`
 - `README.md` and the transcribe.cpp `LICENSE`
@@ -90,7 +93,7 @@ installation required:
 
 ```bash
 mkdir -p ~/opt/sluhach
-tar -xzf bin/sluhach-<version>-linux-amd64.tar.gz -C ~/opt/sluhach
+tar -xzf bin/sluhach_linux_amd64.tar.gz -C ~/opt/sluhach
 ~/opt/sluhach/sluhach --version
 ~/opt/sluhach/sluhach models available
 ```
@@ -109,7 +112,7 @@ sudo ldconfig
 
 Alternatively, copy `bin/lib*.so*` next to the binary
 (for example into `/usr/local/bin`) so it finds them through the `$ORIGIN`
-RUNPATH entry. `task release` does this packaging automatically.
+RUNPATH entry. `task release VERSION=<version>` does this packaging automatically.
 
 ## GNOME keybinding (gsettings)
 
@@ -714,6 +717,12 @@ live dictation asks for remote-control permission in xdg-desktop-portal again.
 
 ## Deviations from AGENTS.md
 
+- **`task build` builds in Docker and `task build:go` builds locally**: the
+  project needs cgo, PortAudio and transcribe.cpp libraries, so `build` wraps
+  `docker compose` using `Dockerfile.build`, while `build:go` is the shared
+  local/Docker build task called inside the container (it depends on `check`,
+  so Docker runs the same vet/fmt/fix gate). `release` depends on `build`,
+  packages the bundled shared libraries, and publishes the archive with `gh`.
 - **CGO is required (`CGO_ENABLED=1`)**, so the binary is not fully static:
   it uses cgo for `portaudio` and `libtranscribe.so`. `LDFLAGS` therefore does
   not include `-extldflags '-static'`; `-tags netgo`, `-trimpath`, `-w`, `-s`,

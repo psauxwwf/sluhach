@@ -8,13 +8,16 @@ vars:
   BIN: "{{.ROOT_DIR}}/bin"
   APP: sluhach
   APP_BIN: "{{.BIN}}/{{.APP}}"
+  REPO_NAME:
+    sh: basename "{{.ROOT_DIR}}"
+  RELEASE_LINUX_ARCHIVE: "{{.BIN}}/{{.REPO_NAME}}_linux_amd64.tar.gz"
+  RELEASE_STAGE: "{{.BIN}}/.{{.APP}}-release"
   VERSION:
     sh: 'if [ -n "$SLUHACH_BUILD_VERSION" ]; then printf "%s\n" "$SLUHACH_BUILD_VERSION"; else git describe --tags --always --dirty 2>/dev/null || echo dev; fi'
   COMMIT:
     sh: 'if [ -n "$SLUHACH_BUILD_COMMIT" ]; then printf "%s\n" "$SLUHACH_BUILD_COMMIT"; else git rev-parse --short HEAD 2>/dev/null || echo none; fi'
   LDFLAGS: "-w -s -buildid="
   GCFLAGS: "all=-dwarf=false -l"
-  VERSION_LDFLAGS: "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}"
   TRANSCRIBE_VERSION: "0.6.0"
   TRANSCRIBE_VULKAN: "ON"
   THIRD_PARTY: "{{.ROOT_DIR}}/third_party"
@@ -84,12 +87,12 @@ tasks:
       GOOS: linux
       CGO_CFLAGS: "{{.CGO_CFLAGS}}"
       CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
-    deps: [setup]
+    deps: [setup, check]
     cmds:
       - >
         {{.GOBIN}} build
         -tags netgo
-        -ldflags="{{.LDFLAGS}} {{.VERSION_LDFLAGS}}"
+        -ldflags="{{.LDFLAGS}}{{if .VERSION}} -X main.version={{.VERSION}} -X main.commit={{.COMMIT}}{{end}}"
         -trimpath
         -gcflags="{{.GCFLAGS}}"
         -o {{.APP_BIN | quote}}
@@ -99,22 +102,23 @@ tasks:
       - objcopy --strip-unneeded {{.APP_BIN}}
 
   release:
-    desc: Build the local Linux release archive with bundled transcribe.cpp libraries
+    desc: Build and publish a GitHub release with bundled transcribe.cpp libraries
     dir: "{{.ROOT_DIR}}"
-    vars:
-      RELEASE_NAME: "sluhach-{{.VERSION}}-linux-amd64"
-      RELEASE_ARCHIVE: "{{.BIN}}/{{.RELEASE_NAME}}.tar.gz"
-      RELEASE_STAGE: "{{.BIN}}/.{{.RELEASE_NAME}}"
+    requires:
+      vars: [VERSION]
+    preconditions:
+      - sh: command -v gh
+        msg: Install GitHub CLI (gh) to publish releases
     deps: [build]
     cmds:
-      - rm -rf {{.RELEASE_STAGE | quote}} {{.RELEASE_ARCHIVE | quote}}
+      - rm -rf {{.RELEASE_STAGE | quote}} {{.RELEASE_LINUX_ARCHIVE | quote}}
       - mkdir -p {{.RELEASE_STAGE | quote}}
       - cp {{.APP_BIN | quote}} {{.RELEASE_STAGE | quote}}/
       - cp -a {{.BIN}}/lib*.so* {{.RELEASE_STAGE | quote}}/
       - cp {{.ROOT_DIR}}/README.md {{.TRANSCRIBE_DIR}}/LICENSE {{.RELEASE_STAGE | quote}}/
-      - tar -czf {{.RELEASE_ARCHIVE | quote}} -C {{.RELEASE_STAGE | quote}} .
+      - tar -czf {{.RELEASE_LINUX_ARCHIVE | quote}} -C {{.RELEASE_STAGE | quote}} .
       - rm -rf {{.RELEASE_STAGE | quote}}
-      - echo "created {{.RELEASE_ARCHIVE}}"
+      - gh release create "{{.VERSION}}" {{.RELEASE_LINUX_ARCHIVE | quote}} --target "$(git rev-parse HEAD)" --generate-notes
 
   transcribe:source:
     desc: Download and extract transcribe.cpp source
