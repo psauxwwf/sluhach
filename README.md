@@ -168,6 +168,27 @@ example
 `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach_cpu/`).
 The shortcut appears in GNOME Settings under Keyboard → Custom Shortcuts.
 
+To remove the keybinding and all its dconf entries, reset the custom schema and
+remove its path from the list of custom keybindings:
+
+```bash
+CUSTOM_PATH='/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sluhach/'
+
+dconf reset -f "$CUSTOM_PATH"
+
+current=$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings)
+current=${current#@as }
+updated=$(printf '%s' "$current" | sed "s|, '$CUSTOM_PATH'||; s|'$CUSTOM_PATH', ||; s|'$CUSTOM_PATH'||")
+gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "$updated"
+```
+
+If you added additional shortcuts such as `sluhach_cpu/`, repeat the commands
+with that `CUSTOM_PATH`. To check for remaining entries:
+
+```bash
+dconf dump / | grep -i -C 3 sluhach
+```
+
 When `sluhach` is started by a GNOME shortcut there is no terminal attached, so
 its output (`listening…`, recognized phrases, errors and so on) goes to the
 systemd user journal. To inspect what was printed during a shortcut invocation,
