@@ -6,3 +6,5 @@ bin/*.tar.gz
 /third_party/tinyasr/*.tar.gz
 
 /.env
+/train/.venv/
+/train/data/

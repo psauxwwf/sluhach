@@ -20,6 +20,7 @@ RUN curl -fsSL https://taskfile.dev/install.sh \
 
 WORKDIR /build
 COPY Taskfile.yml .
+COPY train/Taskfile.yml train/Taskfile.yml
 RUN task tinyasr:lib
 
 FROM base AS builder

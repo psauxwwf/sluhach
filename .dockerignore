@@ -10,3 +10,5 @@ third_party/tinyasr/src/
 third_party/tinyasr/lib/
 third_party/tinyasr/build/
 third_party/tinyasr/*.tar.gz
+train/.venv/
+train/data/

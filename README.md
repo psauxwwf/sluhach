@@ -529,6 +529,25 @@ temporary files) while keeping the directory itself.
 
 ---
 
+## Training data
+
+Optional dataset preparation for TinyASR fine-tuning is isolated in the `train/`
+`uv` project. It downloads Podlodka Speech, CS-FLEURS ru-en and the pinned
+TinyASR `en-ru-uk` float32 checkpoint/training kit, converts audio to 16 kHz
+mono, builds JSONL manifests and Lhotse cuts, and writes a weighted
+`train/data/mix.json` for fine-tuning. Everything is run through Task from the
+repository root (requires `uv`):
+
+```bash
+task train:all
+```
+
+See [`train/README.md`](train/README.md) for individual tasks, generated
+manifests, mix weights and next-step training notes. `train/data/` and
+`train/.venv/` are ignored by Git.
+
+---
+
 ## Deviations from AGENTS.md
 
 - **`task build` builds in Docker and `task build:go` builds locally**: the
@@ -563,3 +582,7 @@ temporary files) while keeping the directory itself.
   slightly differently across platforms.
 - TinyASR is licensed under GPL-3.0-or-later; its license is included in the
   release archive.
+
+## Links
+
+- <https://huggingface.co/TelegramMessenger/TinyASR>

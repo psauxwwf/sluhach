@@ -1,0 +1,78 @@
+---
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+vars:
+  TRAIN_DIR: "{{.ROOT_DIR}}/train"
+  PYTHON: "uv run python"
+  PODLODKA_EMPHASIS: 2.0
+  CS_FLEURS_EMPHASIS: 1.0
+
+tasks:
+  sync:
+    desc: Sync the train/ uv environment
+    dir: "{{.TRAIN_DIR}}"
+    preconditions:
+      - which uv
+    cmds:
+      - uv sync
+
+  download:
+    desc: Download Podlodka Speech, CS-FLEURS ru-en, and the TinyASR training kit
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    cmds:
+      - "{{.PYTHON}} scripts/download_data.py"
+
+  download:datasets:
+    desc: Download only Podlodka Speech and CS-FLEURS ru-en
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    cmds:
+      - "{{.PYTHON}} scripts/download_data.py --datasets-only"
+
+  download:tinyasr:
+    desc: Download only the TinyASR training kit and en-ru-uk float32 checkpoint
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    cmds:
+      - "{{.PYTHON}} scripts/download_data.py --tinyasr-only"
+
+  prepare:
+    desc: Prepare 16 kHz mono audio and JSONL manifests for the training mix
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    preconditions:
+      - test -d data/raw/podlodka_speech
+      - test -d data/raw/cs-fleurs
+    cmds:
+      - "{{.PYTHON}} scripts/prepare_data.py"
+
+  cuts:
+    desc: Build Lhotse cuts and a weighted mix for TinyASR fine-tuning
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    preconditions:
+      - test -f data/manifests/train_podlodka.jsonl
+      - test -f data/manifests/train_cs_fleurs.jsonl
+      - test -f data/manifests/valid.jsonl
+      - test -f data/manifests/test.jsonl
+      - test -f data/tinyasr/train/prepare_cuts.py
+    cmds:
+      - >-
+        {{.PYTHON}} scripts/make_cuts.py
+        --podlodka-emphasis {{.PODLODKA_EMPHASIS}}
+        --cs-fleurs-emphasis {{.CS_FLEURS_EMPHASIS}}
+
+  all:
+    desc: Download, prepare, and build cuts for the TinyASR training mix
+    cmds:
+      - task: download
+      - task: prepare
+      - task: cuts
+
+  clean:
+    desc: Remove generated audio, manifests, cuts, and the mix file
+    dir: "{{.TRAIN_DIR}}"
+    cmds:
+      - rm -rf data/audio data/manifests data/cuts data/mix.json

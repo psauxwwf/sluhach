@@ -2,6 +2,9 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: "3"
 
+includes:
+  train: ./train
+
 vars:
   GOBIN: go
   GO_PACKAGES: "./..."
