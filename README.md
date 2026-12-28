@@ -36,10 +36,18 @@ All build and check commands are Taskfile tasks:
 ```bash
 task check   # go vet, go fmt, go fix (local dependencies required)
 task test    # task check + go test + go test -race (local dependencies required)
+task test:e2e # end-to-end tests against ./bin/sluhach (task build first)
 task build   # build ./bin/sluhach in Docker
 task build:go # build locally using installed development dependencies
 task release VERSION=v1.2.3 # task build + package bin/sluhach_linux_amd64.tar.gz + publish GitHub release
 ```
+
+`task test:e2e` runs the built binary against the real TinyASR models: it
+downloads the default `en-ru-uk` model into a temporary directory, checks the
+`models`/`clear` commands, and runs recognition (explicit language and
+`language: auto`) on a bundled speech fixture through a virtual ALSA capture
+device. It does not need a microphone, desktop audio server, TTS or clipboard;
+it requires Linux with ALSA and network access for the model download.
 
 `task build` requires Task, Docker and Docker Compose, but does not require Go,
 Rust or PortAudio development files on the host. Docker builds
