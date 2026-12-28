@@ -2,21 +2,33 @@
 name = "sluhach-train"
 version = "0.1.0"
 description = "Dataset preparation and TinyASR fine-tuning helpers"
-requires-python = ">=3.12"
+requires-python = ">=3.13,<3.14"
 dependencies = [
   "huggingface-hub>=0.36",
-  "lhotse>=1.30",
+  "k2 @ https://huggingface.co/csukuangfj2/k2/resolve/main/ubuntu-cuda/1.24.4.dev20260625/k2-1.24.4.dev20261125+cuda13.2.torch2.15.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "kaldialign>=0.12",
+  "lhotse>=1.30,<2",
+  "numba>=0.68",
+  "numba-cuda[cu13]>=0.30",
   "numpy>=2.0",
+  "packaging>=24",
   "pyarrow>=18.0",
+  "pypinyin==0.50.0",
+  "safetensors>=0.8",
   "scipy>=1.14",
+  "sentencepiece>=0.2",
   "soundfile>=0.13",
-  "torch>=2.0",
+  "tensorboard>=2.22",
+  "torch==2.15.0",
+  "torchaudio==2.11.1",
+  "urllib3>=2.0",
 ]
 
 [tool.uv.sources]
-torch = { index = "pytorch-cpu" }
+torch = { index = "pytorch-cu132" }
+torchaudio = { index = "pytorch-cu132" }
 
 [[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true

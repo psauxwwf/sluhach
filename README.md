@@ -529,22 +529,25 @@ temporary files) while keeping the directory itself.
 
 ---
 
-## Training data
+## Training data and fine-tuning
 
-Optional dataset preparation for TinyASR fine-tuning is isolated in the `train/`
-`uv` project. It downloads Podlodka Speech, CS-FLEURS ru-en and the pinned
-TinyASR `en-ru-uk` float32 checkpoint/training kit, converts audio to 16 kHz
-mono, builds JSONL manifests and Lhotse cuts, and writes a weighted
-`train/data/mix.json` for fine-tuning. Everything is run through Task from the
-repository root (requires `uv`):
+Optional dataset preparation and fine-tuning for TinyASR are isolated in the
+`train/` `uv` project. It downloads Podlodka Speech, CS-FLEURS ru-en, the pinned
+TinyASR `en-ru-uk` float32 checkpoint/training kit and upstream `icefall`,
+converts audio to 16 kHz mono, builds JSONL manifests and Lhotse cuts, and
+writes a weighted `train/data/mix.json`. It also installs a CUDA PyTorch/k2
+environment for Zipformer + TDT training. Everything is run through Task from
+the repository root (requires `uv`, `git` and an NVIDIA GPU for training):
 
 ```bash
-task train:all
+task train:all              # download, prepare and build cuts/mix
+task train:finetune DRY_RUN=1  # print the trainer command
+task train:finetune         # fine-tune the en-ru-uk Zipformer checkpoint
 ```
 
 See [`train/README.md`](train/README.md) for individual tasks, generated
-manifests, mix weights and next-step training notes. `train/data/` and
-`train/.venv/` are ignored by Git.
+manifests, mix weights, training variables and OOM notes. `train/data/`,
+`train/exp/` and `train/.venv/` are ignored by Git.
 
 ---
 

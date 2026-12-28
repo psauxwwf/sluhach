@@ -7,10 +7,19 @@ vars:
   PYTHON: "uv run python"
   PODLODKA_EMPHASIS: 2.0
   CS_FLEURS_EMPHASIS: 1.0
+  EXP_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk"
+  DRY_RUN: ""
+  GPUS: "0"
+  START_STEP: "1000"
+  END_STEP: "6000"
+  COOLDOWN_STEPS: "1500"
+  LR_SCALE: "0.30"
+  MAX_DURATION: "300"
+  SAVE_EVERY: "500"
 
 tasks:
   sync:
-    desc: Sync the train/ uv environment
+    desc: Sync the train/ uv environment (CUDA PyTorch, k2, training helpers)
     dir: "{{.TRAIN_DIR}}"
     preconditions:
       - which uv
@@ -18,7 +27,7 @@ tasks:
       - uv sync
 
   download:
-    desc: Download Podlodka Speech, CS-FLEURS ru-en, and the TinyASR training kit
+    desc: Download Podlodka Speech, CS-FLEURS ru-en, the TinyASR kit, and icefall
     dir: "{{.TRAIN_DIR}}"
     deps: [sync]
     cmds:
@@ -32,7 +41,7 @@ tasks:
       - "{{.PYTHON}} scripts/download_data.py --datasets-only"
 
   download:tinyasr:
-    desc: Download only the TinyASR training kit and en-ru-uk float32 checkpoint
+    desc: Download only the TinyASR training kit, icefall, and en-ru-uk float32 checkpoint
     dir: "{{.TRAIN_DIR}}"
     deps: [sync]
     cmds:
@@ -70,6 +79,36 @@ tasks:
       - task: download
       - task: prepare
       - task: cuts
+
+  finetune:
+    desc: Fine-tune the TinyASR en-ru-uk Zipformer model on the prepared mix
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    preconditions:
+      - sh: test -f data/tinyasr/train/run.py && test -f data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors && test -d data/icefall/icefall
+        msg: Run task train:all first to download the TinyASR kit and icefall
+      - sh: test -f data/mix.json && test -f data/cuts/valid.jsonl.gz
+        msg: Run task train:prepare train:cuts first to build the training mix
+    cmds:
+      - >-
+        {{.PYTHON}} data/tinyasr/train/run.py
+        --icefall-root data/icefall
+        --config recipes/zipformer_tdt.json
+        --exp-dir {{.EXP_DIR | quote}}
+        --init data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors
+        --tok-dir data/tinyasr/checkpoints/float32/en-ru-uk/tokenizer
+        --mix data/mix.json
+        --dev data/cuts/valid.jsonl.gz
+        --langs en,ru,uk
+        --gpus {{.GPUS | quote}}
+        --start-step {{.START_STEP}}
+        --end-step {{.END_STEP}}
+        --cooldown {{.COOLDOWN_STEPS}}
+        --lr-scale {{.LR_SCALE}}
+        --max-duration {{.MAX_DURATION}}
+        --save-every {{.SAVE_EVERY}}
+        {{if .DRY_RUN}}--dry-run{{end}}
+        {{.CLI_ARGS}}
 
   clean:
     desc: Remove generated audio, manifests, cuts, and the mix file

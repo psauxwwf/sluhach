@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
@@ -11,10 +13,13 @@ from huggingface_hub import snapshot_download
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 RAW_DIR = DATA_DIR / "raw"
+ICEFALL_DIR = DATA_DIR / "icefall"
 
 PODLODKA_REVISION = "4a9161485a70ea849ccaa54a72faa9bfc0a60627"
 CS_FLEURS_REVISION = "0cdbf166c5517ae4b6eb1c54248522eedec53017"
 TINYASR_REVISION = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d"
+ICEFALL_REVISION = "bd32d395254517c309a018aab07fcef529167980"
+ICEFALL_URL = "https://github.com/k2-fsa/icefall.git"
 
 CS_FLEURS_PATTERNS = [
     "xtts/train/metadata.jsonl",
@@ -47,6 +52,61 @@ def download_dataset(
     )
 
 
+def patch_tinyasr() -> None:
+    """Fix missing `import os` in the pinned training kit's Zipformer trainer."""
+    path = DATA_DIR / "tinyasr/train/zipformer_v9a/train.py"
+    text = path.read_text(encoding="utf-8")
+    if "\nimport os\n" in text:
+        return
+    old = "import argparse\nimport sys\n"
+    if old not in text:
+        raise RuntimeError(f"Unexpected import block in {path}")
+    path.write_text(
+        text.replace(old, "import argparse\nimport os\nimport sys\n", 1),
+        encoding="utf-8",
+    )
+    print(f"Patched missing import os in {path}", flush=True)
+
+
+def download_icefall() -> None:
+    head = subprocess.run(
+        ["git", "-C", str(ICEFALL_DIR), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if head.returncode == 0 and head.stdout.strip() == ICEFALL_REVISION:
+        print(f"Using existing icefall@{ICEFALL_REVISION} -> {ICEFALL_DIR}", flush=True)
+        return
+
+    print(f"Cloning icefall@{ICEFALL_REVISION} -> {ICEFALL_DIR}", flush=True)
+    if ICEFALL_DIR.exists():
+        shutil.rmtree(ICEFALL_DIR)
+    ICEFALL_DIR.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(ICEFALL_DIR), "init", "-q"], check=True)
+    subprocess.run(
+        ["git", "-C", str(ICEFALL_DIR), "remote", "add", "origin", ICEFALL_URL],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(ICEFALL_DIR),
+            "fetch",
+            "--depth",
+            "1",
+            "origin",
+            ICEFALL_REVISION,
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(ICEFALL_DIR), "checkout", "--detach", "-q", "FETCH_HEAD"],
+        check=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -57,7 +117,7 @@ def main() -> None:
     parser.add_argument(
         "--tinyasr-only",
         action="store_true",
-        help="download only the TinyASR training kit and float32 checkpoint",
+        help="download only the TinyASR training kit, icefall, and float32 checkpoint",
     )
     args = parser.parse_args()
 
@@ -92,6 +152,8 @@ def main() -> None:
             allow_patterns=TINYASR_PATTERNS,
             max_workers=8,
         )
+        patch_tinyasr()
+        download_icefall()
 
     print("Downloads complete.", flush=True)
 
