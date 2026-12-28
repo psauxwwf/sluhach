@@ -17,9 +17,7 @@ import (
 
 const (
 	modelName = "en-ru-uk"
-	// fixtureText is what TinyASR recognizes from testdata/hello-world.raw.
-	fixtureText = "hello"
-	timeout     = 5 * time.Minute
+	timeout   = 5 * time.Minute
 )
 
 // testEnv runs the sluhach binary with an isolated config, home and model
@@ -172,7 +170,11 @@ func TestRecognizeEndToEnd(t *testing.T) {
 	e := newTestEnv(t)
 	e.run(t, nil, "models", "load", modelName)
 
-	fixture, err := filepath.Abs(filepath.Join("testdata", "hello-world.raw"))
+	// testdata/ru-it.raw is Russian speech with mixed IT terminology:
+	// "Сегодня мы настроим сервер на Linux, запустим контейнер Docker,
+	// подключимся по SSH и проверим API через Python." followed by 3 s of
+	// silence. It was generated with Piper voice ru_RU-irina-medium.
+	fixture, err := filepath.Abs(filepath.Join("testdata", "ru-it.raw"))
 	if err != nil {
 		t.Fatalf("resolve fixture path: %v", err)
 	}
@@ -187,7 +189,7 @@ func TestRecognizeEndToEnd(t *testing.T) {
 		t.Fatalf("listed inputs missing virtual e2e device:\n%s", inputs)
 	}
 
-	for _, language := range []string{"en", "auto"} {
+	for _, language := range []string{"ru", "auto"} {
 		t.Run("language="+language, func(t *testing.T) {
 			out := e.run(t, extraEnv,
 				"recognize",
@@ -242,8 +244,13 @@ func assertRecognized(t *testing.T, out string) {
 		t.Fatalf("first output line = %q, want listening", lines[0])
 	}
 	text := strings.ToLower(lines[1])
-	if !strings.Contains(text, fixtureText) || !strings.Contains(text, "world") {
-		t.Fatalf("recognized text = %q, want hello world", lines[1])
+	if !strings.Contains(text, "сегодня мы настроим сервер на linux") {
+		t.Fatalf("recognized text = %q, want Russian phrase", lines[1])
+	}
+	for _, want := range []string{"контейнер", "api", "python"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("recognized text = %q, missing %q", lines[1], want)
+		}
 	}
 	if strings.Contains(out, "text copied to clipboard") {
 		t.Fatalf("unexpected clipboard message with --no-paste:\n%s", out)
