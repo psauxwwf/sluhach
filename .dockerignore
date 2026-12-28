@@ -6,7 +6,7 @@ bin/
 data/
 certs/
 *.tar.gz
-third_party/transcribe/src/
-third_party/transcribe/lib/
-third_party/transcribe/build/
-third_party/transcribe/*.tar.gz
+third_party/tinyasr/src/
+third_party/tinyasr/lib/
+third_party/tinyasr/build/
+third_party/tinyasr/*.tar.gz

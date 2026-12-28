@@ -18,19 +18,16 @@ vars:
     sh: 'if [ -n "$SLUHACH_BUILD_COMMIT" ]; then printf "%s\n" "$SLUHACH_BUILD_COMMIT"; else git rev-parse --short HEAD 2>/dev/null || echo none; fi'
   LDFLAGS: "-w -s -buildid="
   GCFLAGS: "all=-dwarf=false -l"
-  TRANSCRIBE_VERSION: "0.6.0"
-  TRANSCRIBE_VULKAN: "ON"
+  TINYASR_REV: "39021c5372df3d311c9968583c60331e03ab097b"
   THIRD_PARTY: "{{.ROOT_DIR}}/third_party"
-  TRANSCRIBE_DIR: "{{.THIRD_PARTY}}/transcribe"
-  TRANSCRIBE_INCLUDE: "{{.TRANSCRIBE_DIR}}/include"
-  TRANSCRIBE_LIB: "{{.TRANSCRIBE_DIR}}/lib"
-  TRANSCRIBE_SRC: "{{.TRANSCRIBE_DIR}}/src"
-  TRANSCRIBE_BUILD: "{{.TRANSCRIBE_DIR}}/build"
-  TRANSCRIBE_PREFIX: "{{.TRANSCRIBE_BUILD}}/install"
-  TRANSCRIBE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe.cpp-{{.TRANSCRIBE_VERSION}}.tar.gz"
-  TRANSCRIBE_NATIVE_ARCHIVE: "{{.TRANSCRIBE_DIR}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
-  CGO_CFLAGS: "-I{{.TRANSCRIBE_INCLUDE}}"
-  CGO_LDFLAGS: "-L{{.TRANSCRIBE_LIB}} -Wl,-rpath,$ORIGIN -ltranscribe -l:libstdc++.so.6"
+  TINYASR_DIR: "{{.THIRD_PARTY}}/tinyasr"
+  TINYASR_INCLUDE: "{{.TINYASR_DIR}}/include"
+  TINYASR_LIB: "{{.TINYASR_DIR}}/lib"
+  TINYASR_SRC: "{{.TINYASR_DIR}}/src"
+  TINYASR_ARCHIVE: "{{.TINYASR_DIR}}/tinyasr-{{.TINYASR_REV}}.tar.gz"
+  TINYASR_SOURCE_URL: "https://github.com/dkaraush/tinyasr/archive/{{.TINYASR_REV}}.tar.gz"
+  CGO_CFLAGS: "-I{{.TINYASR_INCLUDE}}"
+  CGO_LDFLAGS: "-L{{.TINYASR_LIB}}"
 
 tasks:
   setup:
@@ -47,7 +44,7 @@ tasks:
       CGO_ENABLED: "1"
       CGO_CFLAGS: "{{.CGO_CFLAGS}}"
       CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
-    deps: [transcribe:native]
+    deps: [tinyasr:lib]
     cmds:
       - "{{.GOBIN}} vet {{.GO_PACKAGES}}"
       - "{{.GOBIN}} fmt {{.GO_PACKAGES}}"
@@ -60,7 +57,6 @@ tasks:
       CGO_ENABLED: "1"
       CGO_CFLAGS: "{{.CGO_CFLAGS}}"
       CGO_LDFLAGS: "{{.CGO_LDFLAGS}}"
-      LD_LIBRARY_PATH: "{{.TRANSCRIBE_LIB}}"
     deps: [check]
     cmds:
       - "{{.GOBIN}} test {{.GO_PACKAGES}}"
@@ -97,12 +93,11 @@ tasks:
         -gcflags="{{.GCFLAGS}}"
         -o {{.APP_BIN | quote}}
         ./cmd/{{.APP}}
-      - cp -a {{.TRANSCRIBE_LIB}}/lib*.so* {{.BIN}}/
       - strip {{.APP_BIN}}
       - objcopy --strip-unneeded {{.APP_BIN}}
 
   release:
-    desc: Build and publish a GitHub release with bundled transcribe.cpp libraries
+    desc: Build and publish a GitHub release
     dir: "{{.ROOT_DIR}}"
     requires:
       vars: [VERSION]
@@ -114,60 +109,27 @@ tasks:
       - rm -rf {{.RELEASE_STAGE | quote}} {{.RELEASE_LINUX_ARCHIVE | quote}}
       - mkdir -p {{.RELEASE_STAGE | quote}}
       - cp {{.APP_BIN | quote}} {{.RELEASE_STAGE | quote}}/
-      - cp -a {{.BIN}}/lib*.so* {{.RELEASE_STAGE | quote}}/
-      - cp {{.ROOT_DIR}}/README.md {{.TRANSCRIBE_DIR}}/LICENSE {{.RELEASE_STAGE | quote}}/
+      - cp {{.ROOT_DIR}}/README.md {{.TINYASR_DIR}}/LICENSE {{.RELEASE_STAGE | quote}}/
       - tar -czf {{.RELEASE_LINUX_ARCHIVE | quote}} -C {{.RELEASE_STAGE | quote}} .
       - rm -rf {{.RELEASE_STAGE | quote}}
       - gh release create "{{.VERSION}}" {{.RELEASE_LINUX_ARCHIVE | quote}} --target "$(git rev-parse HEAD)" --generate-notes
 
-  transcribe:source:
-    desc: Download and extract transcribe.cpp source
-    vars:
-      SOURCE_URL: "https://github.com/handy-computer/transcribe.cpp/archive/refs/tags/v{{.TRANSCRIBE_VERSION}}.tar.gz"
+  tinyasr:source:
+    desc: Download and extract TinyASR source
     status:
-      - test -f "{{.TRANSCRIBE_SRC}}/CMakeLists.txt"
+      - test -f "{{.TINYASR_SRC}}/Cargo.toml"
     cmds:
-      - mkdir -p "{{.TRANSCRIBE_SRC}}"
-      - curl -fsSL "{{.SOURCE_URL}}" -o "{{.TRANSCRIBE_ARCHIVE}}"
-      - tar -xzf "{{.TRANSCRIBE_ARCHIVE}}" -C "{{.TRANSCRIBE_SRC}}" --strip-components=1
-      - rm -f "{{.TRANSCRIBE_ARCHIVE}}"
+      - mkdir -p "{{.TINYASR_SRC}}"
+      - curl -fsSL "{{.TINYASR_SOURCE_URL}}" -o "{{.TINYASR_ARCHIVE}}"
+      - tar -xzf "{{.TINYASR_ARCHIVE}}" -C "{{.TINYASR_SRC}}" --strip-components=1
+      - rm -f "{{.TINYASR_ARCHIVE}}"
 
-  transcribe:lib:
-    desc: Build libtranscribe and ggml backends from source with CMake
-    deps: [transcribe:source]
-    preconditions:
-      - sh: command -v cmake
-        msg: Install CMake (for example, sudo dnf install cmake) to build transcribe.cpp
-      - sh: command -v g++
-        msg: Install a C++ compiler (for example, sudo dnf install gcc-c++) to build transcribe.cpp
+  tinyasr:lib:
+    desc: Build libtinyasr.a from source with Cargo
+    deps: [tinyasr:source]
     status:
-      - test -f "{{.TRANSCRIBE_LIB}}/libtranscribe.so"
+      - test -f "{{.TINYASR_LIB}}/libtinyasr.a"
     cmds:
-      - >
-        cmake -S "{{.TRANSCRIBE_SRC}}" -B "{{.TRANSCRIBE_BUILD}}"
-        -DCMAKE_BUILD_TYPE=Release
-        -DCMAKE_INSTALL_PREFIX="{{.TRANSCRIBE_PREFIX}}"
-        -DTRANSCRIBE_BUILD_SHARED=ON
-        -DTRANSCRIBE_BUILD_TESTS=OFF
-        -DTRANSCRIBE_BUILD_EXAMPLES=OFF
-        -DTRANSCRIBE_BUILD_TOOLS=OFF
-        -DTRANSCRIBE_GGML_BACKEND_DL=ON
-        -DTRANSCRIBE_USE_OPENMP=OFF
-        -DTRANSCRIBE_VULKAN={{.TRANSCRIBE_VULKAN}}
-      - cmake --build "{{.TRANSCRIBE_BUILD}}" --parallel
-      - cmake --install "{{.TRANSCRIBE_BUILD}}"
-      - mkdir -p "{{.TRANSCRIBE_LIB}}"
-      - rm -f "{{.TRANSCRIBE_LIB}}"/libtranscribe.so* "{{.TRANSCRIBE_LIB}}"/libggml*.so*
-      - cp -a "{{.TRANSCRIBE_PREFIX}}/lib/libtranscribe.so"* "{{.TRANSCRIBE_PREFIX}}/lib/libggml"*.so* "{{.TRANSCRIBE_LIB}}/"
-
-  transcribe:native:
-    desc: Download prebuilt transcribe.cpp libraries
-    vars:
-      NATIVE_URL: "https://github.com/handy-computer/transcribe.cpp/releases/download/v{{.TRANSCRIBE_VERSION}}/transcribe-native-{{.TRANSCRIBE_VERSION}}-linux-x86_64-cpu-vulkan.tar.gz"
-    status:
-      - test -f "{{.TRANSCRIBE_LIB}}/libtranscribe.so"
-    cmds:
-      - mkdir -p "{{.TRANSCRIBE_LIB}}"
-      - curl -fsSL "{{.NATIVE_URL}}" -o "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
-      - tar -xzf "{{.TRANSCRIBE_NATIVE_ARCHIVE}}" -C "{{.TRANSCRIBE_LIB}}" --strip-components=1 --wildcards '*/lib*.so'
-      - rm -f "{{.TRANSCRIBE_NATIVE_ARCHIVE}}"
+      - cargo build --release --features c-api --manifest-path "{{.TINYASR_SRC}}/Cargo.toml"
+      - mkdir -p "{{.TINYASR_LIB}}"
+      - cp "{{.TINYASR_SRC}}/target/release/libtinyasr.a" "{{.TINYASR_LIB}}/libtinyasr.a"

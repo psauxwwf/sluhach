@@ -7,11 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"sluhach/internal/typing"
 	"sluhach/pkg/models"
-	"sluhach/pkg/transcribe"
 )
 
 func envLookup(values map[string]string) func(string) string {
@@ -31,6 +28,15 @@ func writeConfig(t *testing.T, content string) string {
 	return path
 }
 
+var defaultPactl = Pactl{
+	Enabled:         true,
+	Command:         "pactl",
+	SourcePrefix:    "bluez_input.",
+	CardPrefix:      "bluez_card.",
+	DefaultSources:  []string{"default", "pipewire", "sysdefault"},
+	HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
+}
+
 func TestDefaultConfigYAMLMatchesDefaults(t *testing.T) {
 	path := writeConfig(t, defaultConfigYAML)
 	got, err := load(path, envLookup(nil), homeFunc("/home/test", nil))
@@ -41,24 +47,11 @@ func TestDefaultConfigYAMLMatchesDefaults(t *testing.T) {
 		ConfigPath: path,
 		ModelDir:   "/home/test/.local/share/sluhach",
 		Model:      models.DefaultModel,
-		Backend:    transcribe.BackendAuto,
 		Sources:    map[string]string{},
 		Language:   "ru",
 		Wait:       3,
-		Typing:     typing.Config{Enabled: true},
-		Clip:       Clip{Enabled: false},
-		Pactl: Pactl{
-			Enabled:         true,
-			Command:         "pactl",
-			SourcePrefix:    "bluez_input.",
-			CardPrefix:      "bluez_card.",
-			DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-			HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-		},
-		Service: Service{
-			RuntimeDir:  os.TempDir(),
-			IdleTimeout: 30 * time.Minute,
-		},
+		Clip:       Clip{Enabled: true},
+		Pactl:      defaultPactl,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -85,44 +78,25 @@ func TestLoadYAML(t *testing.T) {
 			want: Config{
 				ModelDir: "/home/test/.local/share/sluhach",
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
+				Clip:     Clip{Enabled: true},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
-			name: "custom absolute model dir",
-			content: `model_dir: /var/lib/sluhach/models
-`,
-			home: "/home/test",
+			name:    "custom absolute model dir",
+			content: "model_dir: /var/lib/sluhach/models\n",
+			home:    "/home/test",
 			want: Config{
 				ModelDir: "/var/lib/sluhach/models",
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
+				Clip:     Clip{Enabled: true},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
@@ -132,20 +106,11 @@ func TestLoadYAML(t *testing.T) {
 			want: Config{
 				ModelDir: "/home/test/models",
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
+				Clip:     Clip{Enabled: true},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
@@ -155,20 +120,11 @@ func TestLoadYAML(t *testing.T) {
 			want: Config{
 				ModelDir: "/home/test",
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
+				Clip:     Clip{Enabled: true},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
@@ -178,37 +134,25 @@ func TestLoadYAML(t *testing.T) {
 			want: Config{
 				ModelDir: filepath.Join(cwd, "models"),
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
+				Clip:     Clip{Enabled: true},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
 			name: "full config",
 			content: `model_dir: ~/models
 model: custom-model
-backend: vulkan
 language:  EN-us
 wait: 8
 input: headset
 sources:
   laptop: "Starship/Matisse Analog"
   headset: "Nothing Ear (3)"
-typing:
-  enabled: false
 clip:
-  enabled: true
+  enabled: false
 pactl:
   enabled: false
   command: /usr/bin/pactl
@@ -216,24 +160,19 @@ pactl:
   card_prefix: bt_card.
   default_sources: [default, bt-default]
   headset_profiles: [hfp, hsp]
-service:
-  runtime_dir: ~/run/sluhach
-  idle_timeout: 2m
 `,
 			home: "/home/test",
 			want: Config{
 				ModelDir: "/home/test/models",
 				Model:    "custom-model",
-				Backend:  transcribe.BackendVulkan,
 				Language: "en-us",
 				Wait:     8,
-				Typing:   typing.Config{Enabled: false},
-				Clip:     Clip{Enabled: true},
 				Input:    "headset",
 				Sources: map[string]string{
 					"laptop":  "Starship/Matisse Analog",
 					"headset": "Nothing Ear (3)",
 				},
+				Clip: Clip{Enabled: false},
 				Pactl: Pactl{
 					Enabled:         false,
 					Command:         "/usr/bin/pactl",
@@ -242,7 +181,6 @@ service:
 					DefaultSources:  []string{"default", "bt-default"},
 					HeadsetProfiles: []string{"hfp", "hsp"},
 				},
-				Service: Service{RuntimeDir: "/home/test/run/sluhach", IdleTimeout: 2 * time.Minute},
 			},
 		},
 		{
@@ -252,11 +190,10 @@ service:
 			want: Config{
 				ModelDir: "/home/test/.local/share/sluhach",
 				Model:    models.DefaultModel,
-				Backend:  transcribe.BackendAuto,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Typing:   typing.Config{Enabled: true},
+				Clip:     Clip{Enabled: true},
 				Pactl: Pactl{
 					Enabled:         false,
 					Command:         "pactl",
@@ -265,53 +202,34 @@ service:
 					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
 					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
 				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 30 * time.Minute},
 			},
 		},
 		{
 			name: "environment overrides YAML",
 			env: map[string]string{
-				modelDirEnv:    "/env/models",
-				modelEnv:       "env-model",
-				backendEnv:     "cpu",
-				languageEnv:    "auto",
-				inputEnv:       "laptop",
-				waitEnv:        "7",
-				idleTimeoutEnv: "5m",
-				typingEnv:      "false",
-				clipEnv:        "true",
+				modelDirEnv: "/env/models",
+				modelEnv:    "env-model",
+				languageEnv: "auto",
+				inputEnv:    "laptop",
+				waitEnv:     "7",
+				clipEnv:     "true",
 			},
 			content: `model: yaml-model
-backend: vulkan
 language: ru
 wait: 5
-typing:
-  enabled: true
 clip:
   enabled: false
-service:
-  idle_timeout: 1m
 `,
 			home: "/home/test",
 			want: Config{
 				ModelDir: "/env/models",
 				Model:    "env-model",
-				Backend:  transcribe.BackendCPU,
 				Sources:  map[string]string{},
 				Language: "auto",
 				Input:    "laptop",
 				Wait:     7,
-				Typing:   typing.Config{Enabled: false},
 				Clip:     Clip{Enabled: true},
-				Pactl: Pactl{
-					Enabled:         true,
-					Command:         "pactl",
-					SourcePrefix:    "bluez_input.",
-					CardPrefix:      "bluez_card.",
-					DefaultSources:  []string{"default", "pipewire", "sysdefault"},
-					HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
-				},
-				Service: Service{RuntimeDir: os.TempDir(), IdleTimeout: 5 * time.Minute},
+				Pactl:    defaultPactl,
 			},
 		},
 		{
@@ -319,12 +237,6 @@ service:
 			content:     "unknown: true\n",
 			home:        "/home/test",
 			wantErrText: "unknown",
-		},
-		{
-			name:        "invalid backend",
-			content:     "backend: opencl\n",
-			home:        "/home/test",
-			wantErrText: "backend",
 		},
 		{
 			name:        "empty model",
@@ -351,18 +263,6 @@ service:
 			wantErrText: "pactl.command",
 		},
 		{
-			name:        "invalid idle timeout",
-			content:     "service:\n  idle_timeout: soon\n",
-			home:        "/home/test",
-			wantErrText: "service.idle_timeout",
-		},
-		{
-			name:        "non-positive idle timeout",
-			content:     "service:\n  idle_timeout: 0s\n",
-			home:        "/home/test",
-			wantErrText: "service.idle_timeout",
-		},
-		{
 			name:        "invalid env wait",
 			env:         map[string]string{waitEnv: "soon"},
 			home:        "/home/test",
@@ -378,12 +278,6 @@ service:
 			name:        "home error with default dir",
 			homeErr:     errors.New("no home"),
 			wantErrText: "model_dir",
-		},
-		{
-			name:        "home error with tilde runtime dir",
-			content:     "service:\n  runtime_dir: ~/run\n",
-			homeErr:     errors.New("no home"),
-			wantErrText: "get home dir",
 		},
 	}
 
@@ -433,10 +327,8 @@ func TestNewCreatesDefaultConfigAndDirs(t *testing.T) {
 	if string(data) != defaultConfigYAML {
 		t.Fatalf("created config differs from default template")
 	}
-	for _, dir := range []string{cfg.ModelDir, cfg.Service.RuntimeDir} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			t.Fatalf("directory %q not created: %v", dir, err)
-		}
+	if info, err := os.Stat(cfg.ModelDir); err != nil || !info.IsDir() {
+		t.Fatalf("model dir %q not created: %v", cfg.ModelDir, err)
 	}
 }
 

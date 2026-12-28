@@ -11,13 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.yaml.in/yaml/v3"
 
-	"sluhach/internal/typing"
 	"sluhach/pkg/models"
-	"sluhach/pkg/transcribe"
 )
 
 const (
@@ -26,31 +23,24 @@ const (
 	// DefaultWait is the default number of seconds of silence before
 	// recording stops.
 	DefaultWait = 3
-	// DefaultIdleTimeout is the default time after which the service unloads
-	// an idle model.
-	DefaultIdleTimeout = 30 * time.Minute
 
 	defaultConfigDir = "sluhach"
 	configName       = "sluhach.yaml"
 
-	configPathEnv  = "SLUHACH_CONFIG"
-	modelDirEnv    = "SLUHACH_MODEL_DIR"
-	backendEnv     = "SLUHACH_BACKEND"
-	inputEnv       = "SLUHACH_INPUT"
-	languageEnv    = "SLUHACH_LANGUAGE"
-	modelEnv       = "SLUHACH_MODEL"
-	waitEnv        = "SLUHACH_WAIT"
-	idleTimeoutEnv = "SLUHACH_IDLE_TIMEOUT"
-	typingEnv      = "SLUHACH_TYPING"
-	clipEnv        = "SLUHACH_CLIP"
+	configPathEnv = "SLUHACH_CONFIG"
+	modelDirEnv   = "SLUHACH_MODEL_DIR"
+	inputEnv      = "SLUHACH_INPUT"
+	languageEnv   = "SLUHACH_LANGUAGE"
+	modelEnv      = "SLUHACH_MODEL"
+	waitEnv       = "SLUHACH_WAIT"
+	clipEnv       = "SLUHACH_CLIP"
 )
 
 const defaultConfigYAML = `# sluhach configuration file.
 # Missing values use the defaults shown below.
 
 model_dir: ~/.local/share/sluhach
-model: qwen3-asr-1.7b
-backend: auto
+model: en-ru-uk
 language: ru
 wait: 3
 
@@ -63,14 +53,9 @@ sources: {}
 #  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
 #  headset: "Nothing Ear (3)"
 
-# Live dictation: type recognized phrases into the focused window.
-typing:
-  enabled: true
-
 # Clipboard: copy recognized text to the system clipboard.
-# When disabled, live typing restores the previous clipboard contents.
 clip:
-  enabled: false
+  enabled: true
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -85,12 +70,6 @@ pactl:
   headset_profiles:
     - headset-head-unit
     - headset-head-unit-cvsd
-
-# Background warm-model service.
-service:
-  # Empty uses the system temporary directory.
-  runtime_dir: ""
-  idle_timeout: 30m
 `
 
 // Clip configures copying recognized text to the system clipboard.
@@ -110,14 +89,6 @@ type Pactl struct {
 	HeadsetProfiles []string
 }
 
-// Service configures the background warm-model service.
-type Service struct {
-	// RuntimeDir stores the service socket/log and recording control socket.
-	RuntimeDir string
-	// IdleTimeout is the time after which an idle model is unloaded.
-	IdleTimeout time.Duration
-}
-
 // Config holds validated runtime settings.
 type Config struct {
 	// ConfigPath is the absolute path of the YAML configuration file.
@@ -126,46 +97,32 @@ type Config struct {
 	ModelDir string
 	// Model is the default model name or path.
 	Model string
-	// Backend is the transcribe.cpp compute backend. Defaults to auto.
-	Backend transcribe.Backend
 	// Input is the microphone input device index, name or a key from Sources.
 	// Empty selects the system default input device.
 	Input string
 	// Sources maps short source names to PortAudio device indices or names.
 	Sources map[string]string
 	// Language is the speech recognition language hint. Defaults to "ru";
-	// "auto" lets the model detect the language.
+	// "auto" lets tinylid detect the language.
 	Language string
 	// Wait is the default number of seconds of silence before recording
 	// stops.
 	Wait int
-	// Typing configures live dictation: typing recognized text into the
-	// window that has keyboard focus.
-	Typing typing.Config
 	// Clip configures copying recognized text to the system clipboard.
 	Clip Clip
 	// Pactl configures PulseAudio/PipeWire integration.
 	Pactl Pactl
-	// Service configures the background service.
-	Service Service
 }
 
 type fileConfig struct {
 	ModelDir string            `yaml:"model_dir"`
 	Model    string            `yaml:"model"`
-	Backend  string            `yaml:"backend"`
 	Language string            `yaml:"language"`
 	Wait     int               `yaml:"wait"`
 	Input    string            `yaml:"input"`
 	Sources  map[string]string `yaml:"sources"`
-	Typing   fileTyping        `yaml:"typing"`
 	Clip     fileClip          `yaml:"clip"`
 	Pactl    filePactl         `yaml:"pactl"`
-	Service  fileService       `yaml:"service"`
-}
-
-type fileTyping struct {
-	Enabled bool `yaml:"enabled"`
 }
 
 type fileClip struct {
@@ -181,21 +138,14 @@ type filePactl struct {
 	HeadsetProfiles []string `yaml:"headset_profiles"`
 }
 
-type fileService struct {
-	RuntimeDir  string `yaml:"runtime_dir"`
-	IdleTimeout string `yaml:"idle_timeout"`
-}
-
 func defaultFileConfig() fileConfig {
 	return fileConfig{
 		ModelDir: "~/.local/share/sluhach",
 		Model:    models.DefaultModel,
-		Backend:  string(transcribe.BackendAuto),
 		Language: DefaultLanguage,
 		Wait:     DefaultWait,
 		Sources:  map[string]string{},
-		Typing:   fileTyping{Enabled: true},
-		Clip:     fileClip{Enabled: false},
+		Clip:     fileClip{Enabled: true},
 		Pactl: filePactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -204,15 +154,11 @@ func defaultFileConfig() fileConfig {
 			DefaultSources:  []string{"default", "pipewire", "sysdefault"},
 			HeadsetProfiles: []string{"headset-head-unit", "headset-head-unit-cvsd"},
 		},
-		Service: fileService{
-			IdleTimeout: DefaultIdleTimeout.String(),
-		},
 	}
 }
 
 // New loads the configuration from the YAML file (creating it with defaults
-// when missing), validates it and ensures that the models and runtime
-// directories exist.
+// when missing), validates it and ensures that the models directory exists.
 func New() (*Config, error) {
 	path, err := configPath(os.Getenv, os.UserConfigDir, os.UserHomeDir)
 	if err != nil {
@@ -227,9 +173,6 @@ func New() (*Config, error) {
 	}
 	if err := os.MkdirAll(cfg.ModelDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create model dir %q: %w", cfg.ModelDir, err)
-	}
-	if err := os.MkdirAll(cfg.Service.RuntimeDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create runtime dir %q: %w", cfg.Service.RuntimeDir, err)
 	}
 	return &cfg, nil
 }
@@ -327,9 +270,6 @@ func applyEnv(raw *fileConfig, lookup func(string) string) error {
 	if value := strings.TrimSpace(lookup(modelEnv)); value != "" {
 		raw.Model = value
 	}
-	if value := strings.TrimSpace(lookup(backendEnv)); value != "" {
-		raw.Backend = value
-	}
 	if value := strings.TrimSpace(lookup(inputEnv)); value != "" {
 		raw.Input = value
 	}
@@ -342,16 +282,6 @@ func applyEnv(raw *fileConfig, lookup func(string) string) error {
 			return fmt.Errorf("%s: %w", waitEnv, err)
 		}
 		raw.Wait = wait
-	}
-	if value := strings.TrimSpace(lookup(idleTimeoutEnv)); value != "" {
-		raw.Service.IdleTimeout = value
-	}
-	if value := strings.TrimSpace(lookup(typingEnv)); value != "" {
-		enabled, err := strconv.ParseBool(value)
-		if err != nil {
-			return fmt.Errorf("%s: %w", typingEnv, err)
-		}
-		raw.Typing.Enabled = enabled
 	}
 	if value := strings.TrimSpace(lookup(clipEnv)); value != "" {
 		enabled, err := strconv.ParseBool(value)
@@ -372,14 +302,6 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 	if model == "" {
 		return Config{}, errors.New("model must not be empty")
 	}
-	backend := transcribe.BackendAuto
-	if value := strings.TrimSpace(raw.Backend); value != "" {
-		parsed, err := transcribe.ParseBackend(value)
-		if err != nil {
-			return Config{}, fmt.Errorf("backend: %w", err)
-		}
-		backend = parsed
-	}
 	language := strings.ToLower(strings.TrimSpace(raw.Language))
 	if language == "" {
 		language = DefaultLanguage
@@ -395,42 +317,16 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 	if err != nil {
 		return Config{}, err
 	}
-	idleTimeout := DefaultIdleTimeout
-	if value := strings.TrimSpace(raw.Service.IdleTimeout); value != "" {
-		parsed, err := time.ParseDuration(value)
-		if err != nil {
-			return Config{}, fmt.Errorf("service.idle_timeout: %w", err)
-		}
-		if parsed <= 0 {
-			return Config{}, fmt.Errorf("service.idle_timeout must be positive: %s", value)
-		}
-		idleTimeout = parsed
-	}
-	runtimeDir := strings.TrimSpace(raw.Service.RuntimeDir)
-	if runtimeDir == "" {
-		runtimeDir = os.TempDir()
-	}
-	runtimeDir, err = resolvePath(runtimeDir, home)
-	if err != nil {
-		return Config{}, fmt.Errorf("service.runtime_dir: %w", err)
-	}
-	typingCfg := resolveTyping(raw.Typing)
 	return Config{
 		ConfigPath: path,
 		ModelDir:   modelDir,
 		Model:      model,
-		Backend:    backend,
 		Input:      strings.TrimSpace(raw.Input),
 		Sources:    sources,
 		Language:   language,
 		Wait:       raw.Wait,
-		Typing:     typingCfg,
 		Clip:       Clip{Enabled: raw.Clip.Enabled},
 		Pactl:      pactl,
-		Service: Service{
-			RuntimeDir:  runtimeDir,
-			IdleTimeout: idleTimeout,
-		},
 	}, nil
 }
 
@@ -490,10 +386,6 @@ func resolvePactl(raw filePactl) (Pactl, error) {
 		}
 	}
 	return pactl, nil
-}
-
-func resolveTyping(raw fileTyping) typing.Config {
-	return typing.Config{Enabled: raw.Enabled}
 }
 
 func normalizeList(values []string) []string {

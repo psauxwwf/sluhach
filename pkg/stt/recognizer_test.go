@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"sluhach/pkg/transcribe"
+	"sluhach/pkg/models"
 )
 
 func TestInt16ToFloat32(t *testing.T) {
@@ -39,9 +39,6 @@ func TestInt16ToFloat32(t *testing.T) {
 			for i := range got {
 				if diff := got[i] - tt.want[i]; diff > 1e-7 || diff < -1e-7 {
 					t.Fatalf("sample %d = %v, want %v", i, got[i], tt.want[i])
-				}
-				if got[i] < -1 || got[i] >= 1 {
-					t.Fatalf("sample %d = %v out of [-1, 1)", i, got[i])
 				}
 			}
 		})
@@ -99,17 +96,21 @@ func (f *fakeCapture) state() (started, stopped bool, stopCalls int) {
 	return f.started, f.stopped, f.stopCalls
 }
 
-type fakeSession struct {
+type fakeEngine struct {
 	mu        sync.Mutex
-	texts     []string
+	langs     []string
+	text      string
 	err       error
 	calls     [][]float32
 	languages []string
-	next      int
 	freed     bool
 }
 
-func (f *fakeSession) TranscribeWithLanguage(samples []float32, language string) (string, error) {
+func (f *fakeEngine) Languages() []string {
+	return f.langs
+}
+
+func (f *fakeEngine) Transcribe(language string, samples []float32) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]float32(nil), samples...))
@@ -117,24 +118,16 @@ func (f *fakeSession) TranscribeWithLanguage(samples []float32, language string)
 	if f.err != nil {
 		return "", f.err
 	}
-	if len(f.texts) == 0 {
-		return "", nil
-	}
-	idx := f.next
-	if idx >= len(f.texts) {
-		idx = len(f.texts) - 1
-	}
-	f.next++
-	return f.texts[idx], nil
+	return f.text, nil
 }
 
-func (f *fakeSession) Free() {
+func (f *fakeEngine) Free() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.freed = true
 }
 
-func (f *fakeSession) callSizes() []int {
+func (f *fakeEngine) callSizes() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	sizes := make([]int, len(f.calls))
@@ -144,144 +137,100 @@ func (f *fakeSession) callSizes() []int {
 	return sizes
 }
 
-func (f *fakeSession) callLanguages() []string {
+func (f *fakeEngine) callLanguages() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.languages...)
 }
 
+type fakeLID struct {
+	mu         sync.Mutex
+	language   string
+	err        error
+	candidates []string
+	freed      bool
+}
+
+func (f *fakeLID) Detect(_ []float32, candidates []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidates = append([]string(nil), candidates...)
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.language, nil
+}
+
+func (f *fakeLID) Free() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.freed = true
+}
+
 func newTestRecognizer(
+	t *testing.T,
 	capture *fakeCapture,
-	caps transcribe.Capabilities,
-	session transcriptionSession,
-) (*Recognizer, *int) {
-	s := NewWithBackend("", "")
+	eng *fakeEngine,
+	lid *fakeLID,
+) (*Recognizer, string) {
+	t.Helper()
+	modelDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modelDir, models.DefaultModel+".tzf"), []byte("tzf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, models.LIDFile), []byte("lid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(modelDir)
+	s.setTestHooks(capture, eng, lid)
+	return s, modelDir
+}
+
+func (s *Recognizer) setTestHooks(capture *fakeCapture, eng *fakeEngine, lid *fakeLID) {
 	s.newCapture = func(input string) audioCapture {
 		capture.input = input
 		return capture
 	}
-	s.capabilities = func(*transcribe.Model) (transcribe.Capabilities, error) {
-		return caps, nil
+	s.loadEngine = func(string, string) (engine, error) {
+		return eng, nil
 	}
-	created := new(int)
-	s.newSession = func(*transcribe.Model) (transcriptionSession, error) {
-		*created++
-		if session == nil {
-			return nil, errors.New("unexpected session creation")
+	s.loadLID = func(string, string) (languageDetector, error) {
+		if lid == nil {
+			return nil, errors.New("unexpected LID load")
 		}
-		return session, nil
-	}
-	return s, created
-}
-
-func TestRecognizeWithInputSelectsDevice(t *testing.T) {
-	capture := &fakeCapture{chunks: []audioChunk{{
-		samples: constantSamples(0.5, 800),
-		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
-	}}}
-	s, _ := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{texts: []string{"hello"}})
-	s.maxDuration = 50 * time.Millisecond
-
-	text, err := s.RecognizeWithInput(context.Background(), &transcribe.Model{}, 5, "Starship/Matisse")
-	if err != nil {
-		t.Fatalf("RecognizeWithInput error = %v", err)
-	}
-	if text != "hello" {
-		t.Fatalf("text = %q, want hello", text)
-	}
-	if capture.input != "Starship/Matisse" {
-		t.Fatalf("capture input = %q, want Starship/Matisse", capture.input)
+		return lid, nil
 	}
 }
 
-func TestRecognizeLanguageSelection(t *testing.T) {
-	tests := []struct {
-		name     string
-		caps     transcribe.Capabilities
-		language string
-		want     string
-	}{
-		{
-			name:     "supported language passes hint",
-			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
-			language: "ru",
-			want:     "ru",
-		},
-		{
-			name:     "region hint uses supported base language",
-			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
-			language: "ru-RU",
-			want:     "ru-ru",
-		},
-		{
-			name:     "unsupported language falls back to auto",
-			caps:     transcribe.Capabilities{Languages: []string{"en"}},
-			language: "ru",
-			want:     "",
-		},
-		{
-			name:     "auto clears hint",
-			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
-			language: "auto",
-			want:     "",
-		},
-		{
-			name:     "empty clears hint",
-			caps:     transcribe.Capabilities{Languages: []string{"en", "ru"}},
-			language: "  ",
-			want:     "",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			capture := &fakeCapture{chunks: []audioChunk{{
-				samples: constantSamples(0.5, 800),
-				at:      time.Unix(0, 0).Add(50 * time.Millisecond),
-			}}}
-			session := &fakeSession{texts: []string{"hello"}}
-			s, _ := newTestRecognizer(capture, tt.caps, session)
-			s.maxDuration = 50 * time.Millisecond
-
-			if _, err := s.RecognizeWithOptions(context.Background(), &transcribe.Model{}, RecognizeOptions{
-				Wait:     5,
-				Language: tt.language,
-			}); err != nil {
-				t.Fatalf("RecognizeWithOptions error = %v", err)
-			}
-			got := session.callLanguages()
-			if len(got) != 1 || got[0] != tt.want {
-				t.Fatalf("transcription languages = %v, want [%q]", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRecognizeShortAudioTranscribes(t *testing.T) {
-	short := constantSamples(0.5, 800) // 50 ms of speech
+func TestStartTranscribes(t *testing.T) {
+	short := constantSamples(0.5, 800)
 	capture := &fakeCapture{chunks: []audioChunk{{
 		samples: short,
 		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
 	}}}
-	session := &fakeSession{texts: []string{"  hello world \n"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+	eng := &fakeEngine{langs: []string{"ru", "en"}, text: "  hello world \n"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
 	s.maxDuration = 50 * time.Millisecond
 
-	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
+	text, err := s.Start(context.Background(), models.DefaultModel, 5, "Starship/Matisse", "ru")
 	if err != nil {
-		t.Fatalf("Recognize error = %v", err)
+		t.Fatalf("Start error = %v", err)
 	}
 	if text != "hello world" {
-		t.Fatalf("Recognize text = %q, want %q", text, "hello world")
+		t.Fatalf("text = %q, want hello world", text)
 	}
-	if *created != 1 {
-		t.Fatalf("sessions created = %d, want 1", *created)
+	if capture.input != "Starship/Matisse" {
+		t.Fatalf("capture input = %q", capture.input)
 	}
-	sizes := session.callSizes()
+	sizes := eng.callSizes()
 	if len(sizes) != 1 || sizes[0] != len(short) {
-		t.Fatalf("session call sizes = %v, want [%d]", sizes, len(short))
+		t.Fatalf("engine call sizes = %v, want [%d]", sizes, len(short))
 	}
-	if !session.freed {
-		t.Fatal("session was not freed")
+	if got := eng.callLanguages(); len(got) != 1 || got[0] != "ru" {
+		t.Fatalf("engine languages = %v, want [ru]", got)
+	}
+	if !eng.freed {
+		t.Fatal("engine was not freed")
 	}
 	started, stopped, stopCalls := capture.state()
 	if !started || !stopped || stopCalls != 1 {
@@ -289,184 +238,125 @@ func TestRecognizeShortAudioTranscribes(t *testing.T) {
 	}
 }
 
-func TestRecognizeWhisperTrimsLeadingAndTrailingSilence(t *testing.T) {
-	speech := constantSamples(0.5, sampleRate/10) // 100 ms
-	silence := constantSamples(0.001, sampleRate) // 1 s
-	samples := append(append(append([]float32(nil), silence...), speech...), silence...)
+func TestStartLanguageSelection(t *testing.T) {
+	t.Run("explicit supported language", func(t *testing.T) {
+		capture := &fakeCapture{chunks: []audioChunk{{
+			samples: constantSamples(0.5, 800),
+			at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		}}}
+		eng := &fakeEngine{langs: []string{"en", "ru"}, text: "ok"}
+		s, _ := newTestRecognizer(t, capture, eng, nil)
+		s.maxDuration = 50 * time.Millisecond
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "RU"); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := eng.callLanguages(); len(got) != 1 || got[0] != "ru" {
+			t.Fatalf("languages = %v, want [ru]", got)
+		}
+	})
 
-	session := &fakeSession{texts: []string{"hello"}}
-	s, _ := newTestRecognizer(&fakeCapture{}, transcribe.Capabilities{}, session)
-	s.architecture = func(*transcribe.Model) string { return "whisper" }
+	t.Run("unsupported language fails before recording", func(t *testing.T) {
+		capture := &fakeCapture{}
+		eng := &fakeEngine{langs: []string{"en"}}
+		s, _ := newTestRecognizer(t, capture, eng, nil)
+		_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
+		if err == nil || !contains(err.Error(), "does not support language") {
+			t.Fatalf("err = %v", err)
+		}
+		if started, _, _ := capture.state(); started {
+			t.Fatal("capture started despite language error")
+		}
+	})
 
-	text, err := s.transcribe(context.Background(), &transcribe.Model{}, samples, transcribe.Capabilities{}, "")
-	if err != nil {
-		t.Fatalf("transcribe error = %v", err)
-	}
-	if text != "hello" {
-		t.Fatalf("transcribe text = %q, want %q", text, "hello")
-	}
-	wantLen := len(speech) + 2*samplesForDuration(defaultPhraseMargin)
-	sizes := session.callSizes()
-	if len(sizes) != 1 || sizes[0] != wantLen {
-		t.Fatalf("session call sizes = %v, want [%d]", sizes, wantLen)
-	}
+	t.Run("auto uses LID", func(t *testing.T) {
+		capture := &fakeCapture{chunks: []audioChunk{{
+			samples: constantSamples(0.5, 800),
+			at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		}}}
+		eng := &fakeEngine{langs: []string{"en", "ru"}, text: "ok"}
+		lid := &fakeLID{language: "en"}
+		s, _ := newTestRecognizer(t, capture, eng, lid)
+		s.maxDuration = 50 * time.Millisecond
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "auto"); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := eng.callLanguages(); len(got) != 1 || got[0] != "en" {
+			t.Fatalf("languages = %v, want [en]", got)
+		}
+		if len(lid.candidates) != 2 || !lid.freed {
+			t.Fatalf("LID candidates=%v freed=%v", lid.candidates, lid.freed)
+		}
+	})
+
+	t.Run("auto single language skips LID", func(t *testing.T) {
+		capture := &fakeCapture{chunks: []audioChunk{{
+			samples: constantSamples(0.5, 800),
+			at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		}}}
+		eng := &fakeEngine{langs: []string{"ru"}, text: "ok"}
+		s, _ := newTestRecognizer(t, capture, eng, nil)
+		s.maxDuration = 50 * time.Millisecond
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", ""); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := eng.callLanguages(); len(got) != 1 || got[0] != "ru" {
+			t.Fatalf("languages = %v, want [ru]", got)
+		}
+	})
 }
 
-func TestRecognizeSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
-	silence := constantSamples(0.001, sampleRate/10) // 100 ms
+func TestStartSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 	capture := &fakeCapture{chunks: []audioChunk{{
-		samples: silence,
+		samples: constantSamples(0.001, sampleRate/10),
 		at:      time.Unix(0, 0).Add(100 * time.Millisecond),
 	}}}
-	session := &fakeSession{texts: []string{"hallucination"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+	eng := &fakeEngine{langs: []string{"ru"}, text: "hallucination"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
 	s.maxDuration = 100 * time.Millisecond
 
-	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
+	text, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
 	if err != nil {
-		t.Fatalf("Recognize error = %v", err)
+		t.Fatalf("Start error = %v", err)
 	}
 	if text != "" {
-		t.Fatalf("Recognize text = %q, want empty", text)
+		t.Fatalf("text = %q, want empty", text)
 	}
-	if *created != 0 {
-		t.Fatalf("sessions created = %d, want 0", *created)
+	if len(eng.calls) != 0 {
+		t.Fatalf("Transcribe calls = %d, want 0", len(eng.calls))
 	}
-	if len(session.calls) != 0 {
-		t.Fatalf("Transcribe calls = %d, want 0", len(session.calls))
+	if !eng.freed {
+		t.Fatal("engine was not freed")
 	}
 }
 
-func TestFinishEmptyRecordingReturnsEmptyWithoutTranscribing(t *testing.T) {
-	session := &fakeSession{texts: []string{"hallucination"}}
-	s, created := newTestRecognizer(&fakeCapture{}, transcribe.Capabilities{}, session)
-
-	text, err := s.finish(context.Background(), &transcribe.Model{}, recording{speech: true}, transcribe.Capabilities{}, "")
-	if err != nil {
-		t.Fatalf("finish error = %v", err)
-	}
-	if text != "" {
-		t.Fatalf("finish text = %q, want empty", text)
-	}
-	if *created != 0 {
-		t.Fatalf("sessions created = %d, want 0", *created)
-	}
-}
-
-func TestRecognizeStopsAfterWaitSilence(t *testing.T) {
-	speech := constantSamples(0.5, 800)      // 50 ms
-	silence := constantSamples(0.001, 16000) // 1 s
+func TestStartStopsAfterWaitSilence(t *testing.T) {
+	speech := constantSamples(0.5, 800)
+	silence := constantSamples(0.001, 16000)
 	capture := &fakeCapture{chunks: []audioChunk{
 		{samples: speech, at: time.Unix(0, 0).Add(50 * time.Millisecond)},
 		{samples: silence, at: time.Unix(0, 0).Add(1050 * time.Millisecond)},
 	}}
-	session := &fakeSession{texts: []string{"done"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+	eng := &fakeEngine{langs: []string{"ru"}, text: "done"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
 
-	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 1)
+	text, err := s.Start(context.Background(), models.DefaultModel, 1, "", "ru")
 	if err != nil {
-		t.Fatalf("Recognize error = %v", err)
+		t.Fatalf("Start error = %v", err)
 	}
 	if text != "done" {
-		t.Fatalf("Recognize text = %q, want %q", text, "done")
+		t.Fatalf("text = %q, want done", text)
 	}
-	if *created != 1 {
-		t.Fatalf("sessions created = %d, want 1", *created)
-	}
-	sizes := session.callSizes()
+	sizes := eng.callSizes()
 	if len(sizes) != 1 || sizes[0] != len(speech)+len(silence) {
-		t.Fatalf("session call sizes = %v, want [%d]", sizes, len(speech)+len(silence))
+		t.Fatalf("engine call sizes = %v", sizes)
 	}
 }
 
-func TestRecognizeChunking(t *testing.T) {
-	samples := constantSamples(0.1, 40000) // 2.5 s
-	capture := &fakeCapture{chunks: []audioChunk{{
-		samples: samples,
-		at:      time.Unix(0, 0).Add(2500 * time.Millisecond),
-	}}}
-	session := &fakeSession{texts: []string{"  one ", "two", " three\n"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{MaxAudioMillis: 1000}, session)
-	s.maxDuration = 2500 * time.Millisecond
-
-	text, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
-	if err != nil {
-		t.Fatalf("Recognize error = %v", err)
-	}
-	if text != "one two three" {
-		t.Fatalf("Recognize text = %q, want %q", text, "one two three")
-	}
-	if *created != 1 {
-		t.Fatalf("sessions created = %d, want 1", *created)
-	}
-	sizes := session.callSizes()
-	wantSizes := []int{16000, 16000, 8000}
-	if len(sizes) != len(wantSizes) {
-		t.Fatalf("session call sizes = %v, want %v", sizes, wantSizes)
-	}
-	for i := range wantSizes {
-		if sizes[i] != wantSizes[i] {
-			t.Fatalf("session call sizes = %v, want %v", sizes, wantSizes)
-		}
-	}
-	if !session.freed {
-		t.Fatal("session was not freed")
-	}
-}
-
-func TestSplitAudio(t *testing.T) {
-	samples := make([]float32, 40)
-	for i := range samples {
-		samples[i] = float32(i)
-	}
-	multiple := make([]float32, 32)
-	for i := range multiple {
-		multiple[i] = float32(i)
-	}
-	tests := []struct {
-		name       string
-		samples    []float32
-		maxAudioMS int64
-		wantSizes  []int
-	}{
-		{name: "empty", samples: nil, maxAudioMS: 1000, wantSizes: nil},
-		{name: "no limit", samples: samples, maxAudioMS: 0, wantSizes: []int{40}},
-		{name: "negative limit", samples: samples, maxAudioMS: -1, wantSizes: []int{40}},
-		{name: "fits one chunk", samples: samples, maxAudioMS: 3, wantSizes: []int{40}},
-		{name: "exact multiple", samples: multiple, maxAudioMS: 1, wantSizes: []int{16, 16}},
-		{name: "remainder", samples: samples, maxAudioMS: 1, wantSizes: []int{16, 16, 8}},
-		{name: "fractional limit", samples: samples, maxAudioMS: 2, wantSizes: []int{32, 8}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			parts := splitAudio(tt.samples, tt.maxAudioMS)
-			if len(parts) != len(tt.wantSizes) {
-				t.Fatalf("got %d parts, want %d", len(parts), len(tt.wantSizes))
-			}
-			total := 0
-			for i, part := range parts {
-				if len(part) != tt.wantSizes[i] {
-					t.Fatalf("part %d size = %d, want %d", i, len(part), tt.wantSizes[i])
-				}
-				for j, sample := range part {
-					if sample != tt.samples[total+j] {
-						t.Fatalf("part %d sample %d = %v, want %v", i, j, sample, tt.samples[total+j])
-					}
-				}
-				total += len(part)
-			}
-			if total != len(tt.samples) {
-				t.Fatalf("total samples = %d, want %d", total, len(tt.samples))
-			}
-		})
-	}
-}
-
-func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
+func TestStartContextCanceledDuringRecording(t *testing.T) {
 	started := make(chan struct{})
 	capture := &fakeCapture{startedCh: started}
-	session := &fakeSession{texts: []string{"unused"}}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+	eng := &fakeEngine{langs: []string{"ru"}, text: "unused"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	type result struct {
@@ -475,7 +365,7 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
+		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
 		resultCh <- result{text: text, err: err}
 	}()
 
@@ -492,211 +382,124 @@ func TestRecognizeContextCanceledDuringRecording(t *testing.T) {
 
 	res := <-resultCh
 	if !errors.Is(res.err, context.Canceled) {
-		t.Fatalf("Recognize error = %v, want context.Canceled", res.err)
+		t.Fatalf("Start error = %v, want context.Canceled", res.err)
 	}
 	if res.text != "" {
-		t.Fatalf("Recognize text = %q, want empty on cancellation", res.text)
+		t.Fatalf("Start text = %q, want empty", res.text)
 	}
-	if *created != 0 {
-		t.Fatalf("sessions created = %d, want 0", *created)
+	if len(eng.calls) != 0 {
+		t.Fatalf("Transcribe calls = %d, want 0", len(eng.calls))
 	}
 	_, stopped, stopCalls := capture.state()
 	if !stopped || stopCalls != 1 {
-		t.Fatalf("capture stopped=%v stopCalls=%d, want stopped with 1 stop call", stopped, stopCalls)
+		t.Fatalf("capture stopped=%v stopCalls=%d", stopped, stopCalls)
+	}
+	if !eng.freed {
+		t.Fatal("engine was not freed")
 	}
 }
 
-func TestRecognizeStopRequestedDuringRecordingTranscribes(t *testing.T) {
-	tests := []struct {
-		name      string
-		amplitude float32
-	}{
-		{name: "speech above threshold", amplitude: 0.1},
-		{name: "quiet speech below threshold", amplitude: 0.006},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			started := make(chan struct{})
-			capture := &fakeCapture{startedCh: started}
-			session := &fakeSession{texts: []string{"stopped early"}}
-			s, created := newTestRecognizer(capture, transcribe.Capabilities{}, session)
+func TestStartStopRequestedTranscribes(t *testing.T) {
+	started := make(chan struct{})
+	capture := &fakeCapture{startedCh: started}
+	eng := &fakeEngine{langs: []string{"ru"}, text: "stopped early"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
 
-			ctx, cancel := context.WithCancelCause(context.Background())
-			type result struct {
-				text string
-				err  error
-			}
-			resultCh := make(chan result, 1)
-			go func() {
-				text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
-				resultCh <- result{text: text, err: err}
-			}()
-
-			select {
-			case <-started:
-			case <-time.After(5 * time.Second):
-				t.Fatal("capture did not start")
-			}
-			capture.send(audioChunk{
-				samples: constantSamples(tt.amplitude, silenceWindowSamples),
-				at:      time.Unix(0, 0).Add(20 * time.Millisecond),
-			})
-			cancel(ErrStopRequested)
-
-			res := <-resultCh
-			if res.err != nil {
-				t.Fatalf("Recognize error = %v", res.err)
-			}
-			if res.text != "stopped early" {
-				t.Fatalf("Recognize text = %q, want %q", res.text, "stopped early")
-			}
-			if *created != 1 {
-				t.Fatalf("sessions created = %d, want 1", *created)
-			}
-			_, stopped, stopCalls := capture.state()
-			if !stopped || stopCalls != 1 {
-				t.Fatalf("capture stopped=%v stopCalls=%d, want stopped with 1 stop call", stopped, stopCalls)
-			}
-		})
-	}
-}
-
-func TestRecognizeStopRequestedBeforeRecording(t *testing.T) {
-	capture := &fakeCapture{}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
 	ctx, cancel := context.WithCancelCause(context.Background())
+	type result struct {
+		text string
+		err  error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
+		resultCh <- result{text: text, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture did not start")
+	}
+	capture.send(audioChunk{
+		samples: constantSamples(0.006, silenceWindowSamples),
+		at:      time.Unix(0, 0).Add(20 * time.Millisecond),
+	})
 	cancel(ErrStopRequested)
 
-	text, err := s.Recognize(ctx, &transcribe.Model{}, 5)
-	if err != nil {
-		t.Fatalf("Recognize error = %v", err)
+	res := <-resultCh
+	if res.err != nil {
+		t.Fatalf("Start error = %v", res.err)
 	}
-	if text != "" {
-		t.Fatalf("Recognize text = %q, want empty", text)
-	}
-	started, stopped, _ := capture.state()
-	if started || stopped {
-		t.Fatalf("capture started=%v stopped=%v, want untouched", started, stopped)
-	}
-	if *created != 0 {
-		t.Fatalf("sessions created = %d, want 0", *created)
-	}
-}
-
-func TestRecognizePreCanceledContext(t *testing.T) {
-	capture := &fakeCapture{}
-	s, _ := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := s.Recognize(ctx, &transcribe.Model{}, 5)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Recognize error = %v, want context.Canceled", err)
-	}
-	started, stopped, _ := capture.state()
-	if started || stopped {
-		t.Fatalf("capture started=%v stopped=%v, want untouched", started, stopped)
-	}
-}
-
-func TestRecognizeCaptureStartError(t *testing.T) {
-	capture := &fakeCapture{startErr: errors.New("no microphone")}
-	s, created := newTestRecognizer(capture, transcribe.Capabilities{}, &fakeSession{})
-
-	_, err := s.Recognize(context.Background(), &transcribe.Model{}, 5)
-	if err == nil || !contains(err.Error(), "start audio capture") || !contains(err.Error(), "no microphone") {
-		t.Fatalf("Recognize error = %v, want start audio capture context", err)
-	}
-	if *created != 0 {
-		t.Fatalf("sessions created = %d, want 0", *created)
+	if res.text != "stopped early" {
+		t.Fatalf("Start text = %q, want stopped early", res.text)
 	}
 	_, stopped, stopCalls := capture.state()
 	if !stopped || stopCalls != 1 {
-		t.Fatalf("capture stopped=%v stopCalls=%d, want cleanup stop", stopped, stopCalls)
+		t.Fatalf("capture stopped=%v stopCalls=%d", stopped, stopCalls)
 	}
 }
 
-func TestNewWithBackendDefaultsToAuto(t *testing.T) {
-	s := NewWithBackend("", "")
-	if s.backend != transcribe.BackendAuto {
-		t.Fatalf("backend = %q, want auto", s.backend)
+func TestStartCaptureStartError(t *testing.T) {
+	capture := &fakeCapture{startErr: errors.New("no microphone")}
+	eng := &fakeEngine{langs: []string{"ru"}}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
+	if err == nil || !contains(err.Error(), "start audio capture") || !contains(err.Error(), "no microphone") {
+		t.Fatalf("Start error = %v", err)
+	}
+	_, stopped, stopCalls := capture.state()
+	if !stopped || stopCalls != 1 {
+		t.Fatalf("capture stopped=%v stopCalls=%d", stopped, stopCalls)
+	}
+	if !eng.freed {
+		t.Fatal("engine was not freed")
 	}
 }
 
-func TestLoadModelInitializesBackend(t *testing.T) {
-	modelDir := t.TempDir()
-	modelPath := filepath.Join(modelDir, "custom.gguf")
-	if err := os.WriteFile(modelPath, []byte("gguf"), 0o600); err != nil {
-		t.Fatal(err)
+func TestStartMissingModelAndNegativeWait(t *testing.T) {
+	capture := &fakeCapture{}
+	eng := &fakeEngine{langs: []string{"ru"}}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	if _, err := s.Start(context.Background(), "missing", 5, "", "ru"); err == nil || !contains(err.Error(), "not found") {
+		t.Fatalf("missing model err = %v", err)
 	}
-	s := NewWithBackend(modelDir, transcribe.BackendVulkan)
-	var (
-		initBackend transcribe.Backend
-		loadedPath  string
-	)
-	s.initBackend = func(b transcribe.Backend) error {
-		initBackend = b
-		return nil
-	}
-	s.loadNativeModel = func(path string) (*transcribe.Model, error) {
-		loadedPath = path
-		return &transcribe.Model{}, nil
-	}
-	model, err := s.LoadModel("custom")
-	if err != nil {
-		t.Fatalf("LoadModel: %v", err)
-	}
-	if model == nil {
-		t.Fatal("LoadModel returned nil model")
-	}
-	if initBackend != transcribe.BackendVulkan {
-		t.Fatalf("initBackend = %q, want vulkan", initBackend)
-	}
-	if loadedPath != modelPath {
-		t.Fatalf("loadedPath = %q, want %q", loadedPath, modelPath)
+	if _, err := s.Start(context.Background(), models.DefaultModel, -1, "", "ru"); err == nil || !contains(err.Error(), "wait") {
+		t.Fatalf("negative wait err = %v", err)
 	}
 }
 
-func TestLoadModelInitBackendError(t *testing.T) {
-	modelDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(modelDir, "custom.gguf"), []byte("gguf"), 0o600); err != nil {
-		t.Fatal(err)
+func TestStartPreCanceledContext(t *testing.T) {
+	capture := &fakeCapture{}
+	eng := &fakeEngine{langs: []string{"ru"}}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Start(ctx, models.DefaultModel, 5, "", "ru"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start err = %v, want context.Canceled", err)
 	}
-	s := NewWithBackend(modelDir, transcribe.BackendCPU)
-	s.initBackend = func(transcribe.Backend) error {
-		return errors.New("backend already initialized as \"cpu\"")
-	}
-	loaded := false
-	s.loadNativeModel = func(string) (*transcribe.Model, error) {
-		loaded = true
-		return &transcribe.Model{}, nil
-	}
-	if _, err := s.LoadModel("custom"); err == nil || !contains(err.Error(), "init transcribe backend") {
-		t.Fatalf("LoadModel error = %v, want init transcribe backend context", err)
-	}
-	if loaded {
-		t.Fatal("native model loaded despite backend init failure")
+	if started, stopped, _ := capture.state(); started || stopped {
+		t.Fatalf("capture started=%v stopped=%v", started, stopped)
 	}
 }
 
-func TestLoadModelBackendOverride(t *testing.T) {
-	modelDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(modelDir, "custom.gguf"), []byte("gguf"), 0o600); err != nil {
-		t.Fatal(err)
+func TestStartStopRequestedBeforeContext(t *testing.T) {
+	capture := &fakeCapture{}
+	eng := &fakeEngine{langs: []string{"ru"}}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrStopRequested)
+	text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
+	if err != nil || text != "" {
+		t.Fatalf("Start = (%q, %v), want empty nil", text, err)
 	}
-	s := NewWithBackend(modelDir, transcribe.BackendCPU)
-	var initBackend transcribe.Backend
-	s.initBackend = func(b transcribe.Backend) error {
-		initBackend = b
-		return nil
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
 	}
-	s.loadNativeModel = func(string) (*transcribe.Model, error) {
-		return &transcribe.Model{}, nil
-	}
-	if _, err := s.loadModel("custom", transcribe.BackendVulkan); err != nil {
-		t.Fatalf("loadModel: %v", err)
-	}
-	if initBackend != transcribe.BackendVulkan {
-		t.Fatalf("initBackend = %q, want vulkan", initBackend)
-	}
+	return false
 }

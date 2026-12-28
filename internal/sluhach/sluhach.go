@@ -1,5 +1,5 @@
-// Package sluhach wires configuration, speech recognition, model management
-// and the background service into the CLI command tree.
+// Package sluhach wires configuration, speech recognition and model
+// management into the CLI command tree.
 package sluhach
 
 import (
@@ -8,7 +8,6 @@ import (
 	"sluhach/internal/btprofile"
 	"sluhach/internal/command"
 	"sluhach/internal/config"
-	"sluhach/internal/service"
 
 	"sluhach/pkg/models"
 	"sluhach/pkg/stt"
@@ -28,20 +27,14 @@ func NewCommand(cfg *config.Config, output io.Writer) *cobra.Command {
 		HeadsetProfiles: cfg.Pactl.HeadsetProfiles,
 	})
 	root := command.New(command.Deps{
-		Recognizer:   stt.NewWithBackend(cfg.ModelDir, cfg.Backend),
+		Recognizer:   stt.New(cfg.ModelDir),
 		Models:       models.New(cfg.ModelDir),
-		Service:      service.New(cfg.Service.RuntimeDir),
-		ModelDir:     cfg.ModelDir,
-		ControlRoot:  cfg.Service.RuntimeDir,
 		Model:        cfg.Model,
-		Backend:      cfg.Backend,
 		Input:        cfg.Input,
 		Sources:      cfg.Sources,
 		Language:     cfg.Language,
 		Wait:         cfg.Wait,
-		Typing:       cfg.Typing,
 		ClipEnabled:  cfg.Clip.Enabled,
-		IdleTimeout:  cfg.Service.IdleTimeout,
 		PrepareInput: profiles.Prepare,
 	})
 	if output != nil {

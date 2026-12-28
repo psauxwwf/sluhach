@@ -94,7 +94,7 @@ func (c *portaudioCapture) Start(emit func(audioChunk)) error {
 	c.initialized = true
 
 	callback := func(in []int16) {
-		// Only convert and forward in the callback; no transcribe calls or
+		// Only convert and forward in the callback; no recognition calls or
 		// blocking work happen here.
 		emit(audioChunk{
 			samples: int16ToFloat32(in),

@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	// sampleRate is the PCM sample rate expected by transcribe.cpp.
+	// sampleRate is the PCM sample rate expected by tinyasr.
 	sampleRate = 16000
 	// silenceWindowSamples is the analysis window for the speech energy
 	// detector (20 ms at 16 kHz).
@@ -74,44 +74,6 @@ func windowRMS(samples []float32) float32 {
 
 func samplesDuration(n int) time.Duration {
 	return time.Duration(n) * time.Second / sampleRate
-}
-
-// trimSilence cuts leading and trailing samples whose RMS stays below the
-// speech threshold, keeping margin samples around the first and last speech
-// window. The threshold is at least minThreshold and rises to relativeThreshold
-// of the loudest window to ignore steady background noise. If the whole input
-// is quieter than minThreshold it is returned unchanged.
-func trimSilence(samples []float32, minThreshold, relativeThreshold float32, margin int) []float32 {
-	if len(samples) == 0 {
-		return samples
-	}
-	var maxRMS float32
-	for start := 0; start < len(samples); start += silenceWindowSamples {
-		end := min(start+silenceWindowSamples, len(samples))
-		if rms := windowRMS(samples[start:end]); rms > maxRMS {
-			maxRMS = rms
-		}
-	}
-	if maxRMS < minThreshold {
-		return samples
-	}
-	threshold := max(minThreshold, maxRMS*relativeThreshold)
-	first, last := -1, -1
-	for start := 0; start < len(samples); start += silenceWindowSamples {
-		end := min(start+silenceWindowSamples, len(samples))
-		if windowRMS(samples[start:end]) >= threshold {
-			if first < 0 {
-				first = start
-			}
-			last = end
-		}
-	}
-	if first < 0 {
-		return samples
-	}
-	start := max(first-margin, 0)
-	end := min(last+margin, len(samples))
-	return samples[start:end]
 }
 
 func samplesForDuration(d time.Duration) int {

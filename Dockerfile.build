@@ -8,11 +8,19 @@ RUN apt-get update \
 RUN curl -fsSL https://taskfile.dev/install.sh \
     | sh -s -- -b /usr/local/bin v3.55.0
 
-FROM base AS transcribe
+FROM rust:1-bookworm AS tinyasr
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://taskfile.dev/install.sh \
+    | sh -s -- -b /usr/local/bin v3.55.0
 
 WORKDIR /build
 COPY Taskfile.yml .
-RUN task transcribe:native
+RUN task tinyasr:lib
 
 FROM base AS builder
 
@@ -26,7 +34,7 @@ RUN go mod download \
     && chmod -R a+rX "$GOMODCACHE" \
     && chmod -R a+rwX "$GOMODCACHE/cache/download"
 
-COPY --from=transcribe /build/third_party/transcribe/lib ./third_party/transcribe/lib
+COPY --from=tinyasr /build/third_party/tinyasr/lib ./third_party/tinyasr/lib
 COPY . .
 RUN chmod -R a+rwX /build
 
