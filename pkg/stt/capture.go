@@ -52,6 +52,7 @@ type InputDevice struct {
 // separately through the Default flag. Devices may be selected by index or
 // name.
 func Inputs() ([]InputDevice, error) {
+	silenceAlsaErrors()
 	if err := portaudio.Initialize(); err != nil {
 		return nil, fmt.Errorf("initialize portaudio: %w", err)
 	}
@@ -88,6 +89,7 @@ type portaudioCapture struct {
 }
 
 func (c *portaudioCapture) Start(emit func(audioChunk)) error {
+	silenceAlsaErrors()
 	if err := portaudio.Initialize(); err != nil {
 		return fmt.Errorf("initialize portaudio: %w", err)
 	}
