@@ -83,6 +83,7 @@ tasks:
     cmds:
       - >
         TINYASR_UID=$(id -u) TINYASR_GID=$(id -g)
+        TINYASR_REV={{.TINYASR_REV | quote}}
         TINYASR_BUILD_VERSION={{.VERSION | quote}}
         TINYASR_BUILD_COMMIT={{.COMMIT | quote}}
         docker compose -f docker-compose.build.yaml up
@@ -140,10 +141,10 @@ tasks:
 
   tinyasr:lib:
     desc: Build libtinyasr.a from source with Cargo
-    deps: [tinyasr:source]
     status:
       - test -f "{{.TINYASR_LIB}}/libtinyasr.a"
     cmds:
+      - task: tinyasr:source
       - cargo build --release --features c-api --manifest-path "{{.TINYASR_SRC}}/Cargo.toml"
       - mkdir -p "{{.TINYASR_LIB}}"
       - cp "{{.TINYASR_SRC}}/target/release/libtinyasr.a" "{{.TINYASR_LIB}}/libtinyasr.a"

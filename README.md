@@ -661,7 +661,10 @@ manifests, mix weights, training variables and OOM notes. `train/data/`,
 - **TinyASR is linked as a static library**: the public C headers (`tinyasr.h`
   and `tinylid.h`) are pinned in `third_party/tinyasr/include`; `libtinyasr.a`
   is built from the pinned source in ignored `third_party/tinyasr/lib` by
-  `task tinyasr:lib` (locally with Cargo or in the Docker Rust stage).
+  `task tinyasr:lib` (locally with Cargo or in the Docker Rust stage). The
+  Docker stage caches the source download separately from the Taskfiles and
+  reuses Cargo caches, while `tinyasr:lib` only downloads source when the
+  library actually needs rebuilding.
 
 ## Notes
 

@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.build
+      args:
+        TINYASR_REV: "${TINYASR_REV:-39021c5372df3d311c9968583c60331e03ab097b}"
     container_name: "tinyasr"
     image: tinyasr:build
     platform: linux/amd64

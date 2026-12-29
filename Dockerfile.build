@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 FROM golang:1.27.5-bookworm AS base
 
 RUN apt-get update \
@@ -8,20 +10,31 @@ RUN apt-get update \
 RUN curl -fsSL https://taskfile.dev/install.sh \
     | sh -s -- -b /usr/local/bin v3.55.0
 
-FROM rust:1-bookworm AS tinyasr
+FROM rust:1-bookworm AS tinyasr-source
+
+ARG TINYASR_REV=39021c5372df3d311c9968583c60331e03ab097b
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL https://taskfile.dev/install.sh \
-    | sh -s -- -b /usr/local/bin v3.55.0
+WORKDIR /build/third_party/tinyasr
+RUN mkdir -p src \
+    && curl -fsSL "https://github.com/dkaraush/tinyasr/archive/${TINYASR_REV}.tar.gz" \
+       -o /tmp/tinyasr.tar.gz \
+    && tar -xzf /tmp/tinyasr.tar.gz -C src --strip-components=1 \
+    && rm -f /tmp/tinyasr.tar.gz
 
-WORKDIR /build
-COPY Taskfile.yml .
-COPY train/Taskfile.yml train/Taskfile.yml
-RUN task tinyasr:lib
+FROM rust:1-bookworm AS tinyasr
+
+WORKDIR /build/third_party/tinyasr
+COPY --from=tinyasr-source /build/third_party/tinyasr/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/third_party/tinyasr/src/target \
+    cargo build --release --features c-api --manifest-path src/Cargo.toml \
+    && mkdir -p lib \
+    && cp src/target/release/libtinyasr.a lib/libtinyasr.a
 
 FROM base AS builder
 
