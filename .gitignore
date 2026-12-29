@@ -1,4 +1,4 @@
-bin/sluhach
+bin/tinyasr
 bin/*.tar.gz
 /third_party/tinyasr/src/
 /third_party/tinyasr/lib/
@@ -9,3 +9,4 @@ bin/*.tar.gz
 /train/.venv/
 /train/data/
 /train/exp/
+/train/scripts/__pycache__

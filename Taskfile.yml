@@ -9,18 +9,18 @@ vars:
   GOBIN: go
   GO_PACKAGES: "./..."
   BIN: "{{.ROOT_DIR}}/bin"
-  APP: sluhach
+  APP: tinyasr
   APP_BIN: "{{.BIN}}/{{.APP}}"
   REPO_NAME:
     sh: basename "{{.ROOT_DIR}}"
   RELEASE_LINUX_ARCHIVE: "{{.BIN}}/{{.REPO_NAME}}_linux_amd64.tar.gz"
   RELEASE_STAGE: "{{.BIN}}/.{{.APP}}-release"
   VERSION:
-    sh: 'if [ -n "$SLUHACH_BUILD_VERSION" ]; then printf "%s\n" "$SLUHACH_BUILD_VERSION"; else git describe --tags --always --dirty 2>/dev/null || echo dev; fi'
+    sh: 'if [ -n "$TINYASR_BUILD_VERSION" ]; then printf "%s\n" "$TINYASR_BUILD_VERSION"; else git describe --tags --always --dirty 2>/dev/null || echo dev; fi'
   COMMIT:
-    sh: 'if [ -n "$SLUHACH_BUILD_COMMIT" ]; then printf "%s\n" "$SLUHACH_BUILD_COMMIT"; else git rev-parse --short HEAD 2>/dev/null || echo none; fi'
+    sh: 'if [ -n "$TINYASR_BUILD_COMMIT" ]; then printf "%s\n" "$TINYASR_BUILD_COMMIT"; else git rev-parse --short HEAD 2>/dev/null || echo none; fi'
   LDFLAGS: "-w -s -buildid="
-  GCFLAGS: "all=-dwarf=false -l"
+  GCFLAGS: "all=-dwarf=false"
   TINYASR_REV: "39021c5372df3d311c9968583c60331e03ab097b"
   THIRD_PARTY: "{{.ROOT_DIR}}/third_party"
   TINYASR_DIR: "{{.THIRD_PARTY}}/tinyasr"
@@ -72,24 +72,24 @@ tasks:
       - sh: test -x "{{.APP_BIN}}"
         msg: Build the binary first with task build (or task build:go)
     env:
-      SLUHACH_BIN: "{{.APP_BIN}}"
+      TINYASR_BIN: "{{.APP_BIN}}"
     cmds:
       - "{{.GOBIN}} test -tags=e2e -count=1 -v ./e2e"
 
   build:
-    desc: Build the sluhach binary in Docker
+    desc: Build the tinyasr binary in Docker
     dir: "{{.ROOT_DIR}}"
     deps: [setup]
     cmds:
       - >
-        SLUHACH_UID=$(id -u) SLUHACH_GID=$(id -g)
-        SLUHACH_BUILD_VERSION={{.VERSION | quote}}
-        SLUHACH_BUILD_COMMIT={{.COMMIT | quote}}
+        TINYASR_UID=$(id -u) TINYASR_GID=$(id -g)
+        TINYASR_BUILD_VERSION={{.VERSION | quote}}
+        TINYASR_BUILD_COMMIT={{.COMMIT | quote}}
         docker compose -f docker-compose.build.yaml up
         --build --force-recreate --exit-code-from build build
 
   build:go:
-    desc: Build the sluhach binary using local dependencies
+    desc: Build the tinyasr binary using local dependencies
     dir: "{{.ROOT_DIR}}"
     env:
       CGO_ENABLED: "1"

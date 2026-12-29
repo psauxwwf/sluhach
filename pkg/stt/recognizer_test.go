@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"sluhach/pkg/models"
+	"tinyasr/pkg/models"
+	"tinyasr/pkg/tinyasr"
 )
 
 func TestInt16ToFloat32(t *testing.T) {
@@ -97,13 +99,16 @@ func (f *fakeCapture) state() (started, stopped bool, stopCalls int) {
 }
 
 type fakeEngine struct {
-	mu        sync.Mutex
-	langs     []string
-	text      string
-	err       error
-	calls     [][]float32
-	languages []string
-	freed     bool
+	mu            sync.Mutex
+	langs         []string
+	text          string
+	err           error
+	calls         [][]float32
+	languages     []string
+	streamFactory func(language string) (tinyasr.SegmentStream, error)
+	streamErr     error
+	streamLangs   []string
+	freed         bool
 }
 
 func (f *fakeEngine) Languages() []string {
@@ -121,10 +126,90 @@ func (f *fakeEngine) Transcribe(language string, samples []float32) (string, err
 	return f.text, nil
 }
 
+func (f *fakeEngine) NewStream(language string) (tinyasr.SegmentStream, error) {
+	f.mu.Lock()
+	f.streamLangs = append(f.streamLangs, language)
+	factory := f.streamFactory
+	err := f.streamErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if factory != nil {
+		return factory(language)
+	}
+	return &fakeStream{lang: language}, nil
+}
+
 func (f *fakeEngine) Free() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.freed = true
+}
+
+func (f *fakeEngine) streamLanguages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.streamLangs...)
+}
+
+type fakeStream struct {
+	mu          sync.Mutex
+	lang        string
+	pushes      [][]float32
+	pushBatches [][][]tinyasr.Segment
+	batches     [][]tinyasr.Segment
+	finished    bool
+	freed       bool
+	nextErr     error
+}
+
+func (f *fakeStream) Push(samples []float32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	idx := len(f.pushes)
+	f.pushes = append(f.pushes, append([]float32(nil), samples...))
+	if idx < len(f.pushBatches) {
+		for _, batch := range f.pushBatches[idx] {
+			f.batches = append(f.batches, batch)
+		}
+	}
+}
+
+func (f *fakeStream) Finish() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.finished = true
+}
+
+func (f *fakeStream) Next() ([]tinyasr.Segment, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.nextErr != nil {
+		return nil, false, f.nextErr
+	}
+	if len(f.batches) == 0 {
+		return nil, false, nil
+	}
+	batch := f.batches[0]
+	f.batches = f.batches[1:]
+	return batch, true, nil
+}
+
+func (f *fakeStream) Free() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.freed = true
+}
+
+func (f *fakeStream) pushSizes() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sizes := make([]int, len(f.pushes))
+	for i, push := range f.pushes {
+		sizes[i] = len(push)
+	}
+	return sizes
 }
 
 func (f *fakeEngine) callSizes() []int {
@@ -493,6 +578,204 @@ func TestStartStopRequestedBeforeContext(t *testing.T) {
 	if err != nil || text != "" {
 		t.Fatalf("Start = (%q, %v), want empty nil", text, err)
 	}
+}
+
+func TestStartStreamEmitsSegmentsWhileRecording(t *testing.T) {
+	started := make(chan struct{})
+	capture := &fakeCapture{startedCh: started}
+	stream := &fakeStream{
+		lang: "ru",
+		pushBatches: [][][]tinyasr.Segment{
+			[][]tinyasr.Segment{[]tinyasr.Segment{{Text: " раз "}, {Text: "два"}}},
+			[][]tinyasr.Segment{[]tinyasr.Segment{{Text: "три"}}},
+		},
+	}
+	eng := &fakeEngine{langs: []string{"ru"}, text: "unused"}
+	eng.streamFactory = func(string) (tinyasr.SegmentStream, error) { return stream, nil }
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+
+	sinkCh := make(chan string, 4)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	type result struct {
+		text string
+		err  error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		text, err := s.StartStream(ctx, models.DefaultModel, 1, "", "ru", func(text string) error {
+			sinkCh <- text
+			return nil
+		})
+		resultCh <- result{text, err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture did not start")
+	}
+	capture.send(audioChunk{
+		samples: constantSamples(0.5, 800),
+		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+	})
+	select {
+	case text := <-sinkCh:
+		if text != "раз два" {
+			t.Fatalf("first streamed segment = %q, want раз два", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first segment was not streamed while recording")
+	}
+	capture.send(audioChunk{
+		samples: constantSamples(0.5, 800),
+		at:      time.Unix(0, 0).Add(100 * time.Millisecond),
+	})
+	select {
+	case text := <-sinkCh:
+		if text != "три" {
+			t.Fatalf("second streamed segment = %q, want три", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second segment was not streamed while recording")
+	}
+	capture.send(audioChunk{
+		samples: constantSamples(0.001, 16000),
+		at:      time.Unix(0, 0).Add(1100 * time.Millisecond),
+	})
+
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			t.Fatalf("StartStream error = %v", res.err)
+		}
+		if res.text != "раз два три" {
+			t.Fatalf("StartStream text = %q, want раз два три", res.text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StartStream did not finish")
+	}
+	if got := eng.streamLanguages(); len(got) != 1 || got[0] != "ru" {
+		t.Fatalf("stream languages = %v, want [ru]", got)
+	}
+	stream.mu.Lock()
+	finished, freed := stream.finished, stream.freed
+	stream.mu.Unlock()
+	if !finished || !freed {
+		t.Fatalf("stream finished=%v freed=%v", finished, freed)
+	}
+	if !eng.freed {
+		t.Fatal("engine was not freed")
+	}
+	startedState, stopped, stopCalls := capture.state()
+	if !startedState || !stopped || stopCalls != 1 {
+		t.Fatalf("capture started=%v stopped=%v stopCalls=%d", startedState, stopped, stopCalls)
+	}
+}
+
+func TestStartStreamAutoDetectsLanguage(t *testing.T) {
+	capture := &fakeCapture{startedCh: make(chan struct{})}
+	stream := &fakeStream{
+		pushBatches: [][][]tinyasr.Segment{
+			[][]tinyasr.Segment{[]tinyasr.Segment{{Text: "hello"}}},
+		},
+	}
+	eng := &fakeEngine{langs: []string{"ru", "en"}}
+	eng.streamFactory = func(string) (tinyasr.SegmentStream, error) { return stream, nil }
+	lid := &fakeLID{language: "en"}
+	s, _ := newTestRecognizer(t, capture, eng, lid)
+	s.maxDuration = 3 * time.Second
+
+	var segments []string
+	var mu sync.Mutex
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	go func() {
+		<-capture.startedCh
+		capture.send(audioChunk{
+			samples: constantSamples(0.5, sampleRate),
+			at:      time.Unix(0, 0).Add(time.Second),
+		})
+		capture.send(audioChunk{
+			samples: constantSamples(0.5, sampleRate),
+			at:      time.Unix(0, 0).Add(2 * time.Second),
+		})
+		capture.send(audioChunk{
+			samples: constantSamples(0.001, sampleRate),
+			at:      time.Unix(0, 0).Add(3 * time.Second),
+		})
+	}()
+
+	text, err := s.StartStream(ctx, models.DefaultModel, 1, "", "auto", func(text string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		segments = append(segments, text)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StartStream error = %v", err)
+	}
+	if text != "hello" {
+		t.Fatalf("StartStream text = %q, want hello", text)
+	}
+	mu.Lock()
+	gotSegments := append([]string(nil), segments...)
+	mu.Unlock()
+	if len(gotSegments) != 1 || gotSegments[0] != "hello" {
+		t.Fatalf("streamed segments = %v, want [hello]", gotSegments)
+	}
+	if got := eng.streamLanguages(); len(got) != 1 || got[0] != "en" {
+		t.Fatalf("stream languages = %v, want [en]", got)
+	}
+	if len(lid.candidates) != 2 || !lid.freed {
+		t.Fatalf("LID candidates=%v freed=%v", lid.candidates, lid.freed)
+	}
+	sizes := stream.pushSizes()
+	if len(sizes) < 2 || sizes[0] != 2*sampleRate {
+		t.Fatalf("stream push sizes = %v, want first push of 2 s audio", sizes)
+	}
+}
+
+func TestStartStreamErrors(t *testing.T) {
+	t.Run("sink error", func(t *testing.T) {
+		capture := &fakeCapture{chunks: []audioChunk{{
+			samples: constantSamples(0.5, 800),
+			at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		}}}
+		stream := &fakeStream{pushBatches: [][][]tinyasr.Segment{[][]tinyasr.Segment{[]tinyasr.Segment{{Text: "boom"}}}}}
+		eng := &fakeEngine{langs: []string{"ru"}}
+		eng.streamFactory = func(string) (tinyasr.SegmentStream, error) { return stream, nil }
+		s, _ := newTestRecognizer(t, capture, eng, nil)
+		s.maxDuration = 50 * time.Millisecond
+		_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error {
+			return errors.New("write failed")
+		})
+		if err == nil || !strings.Contains(err.Error(), "write failed") {
+			t.Fatalf("err = %v, want write failed", err)
+		}
+		if !eng.freed {
+			t.Fatal("engine was not freed")
+		}
+	})
+
+	t.Run("stream next error", func(t *testing.T) {
+		capture := &fakeCapture{chunks: []audioChunk{{
+			samples: constantSamples(0.5, 800),
+			at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		}}}
+		stream := &fakeStream{nextErr: errors.New("decode failed")}
+		eng := &fakeEngine{langs: []string{"ru"}}
+		eng.streamFactory = func(string) (tinyasr.SegmentStream, error) { return stream, nil }
+		s, _ := newTestRecognizer(t, capture, eng, nil)
+		s.maxDuration = 50 * time.Millisecond
+		_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "decode failed") {
+			t.Fatalf("err = %v, want decode failed", err)
+		}
+		if !eng.freed {
+			t.Fatal("engine was not freed")
+		}
+	})
 }
 
 func contains(s, sub string) bool {

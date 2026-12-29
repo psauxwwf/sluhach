@@ -3,13 +3,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.build
-    container_name: "sluhach"
-    image: sluhach:build
+    container_name: "tinyasr"
+    image: tinyasr:build
     platform: linux/amd64
-    user: "${SLUHACH_UID:-1000}:${SLUHACH_GID:-1000}"
+    user: "${TINYASR_UID:-1000}:${TINYASR_GID:-1000}"
     environment:
-      SLUHACH_BUILD_VERSION: "${SLUHACH_BUILD_VERSION:-}"
-      SLUHACH_BUILD_COMMIT: "${SLUHACH_BUILD_COMMIT:-}"
+      TINYASR_BUILD_VERSION: "${TINYASR_BUILD_VERSION:-}"
+      TINYASR_BUILD_COMMIT: "${TINYASR_BUILD_COMMIT:-}"
     volumes:
       - ./bin:/build/bin
     network_mode: "host"

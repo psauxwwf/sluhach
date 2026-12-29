@@ -1,5 +1,5 @@
 // Package recordctl coordinates the active in-process recording between
-// sluhach processes so a second `sluhach recognize` invocation can stop it.
+// tinyasr processes so a second `tinyasr reco` invocation can stop it.
 package recordctl
 
 import (
@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"sluhach/pkg/stt"
+	"tinyasr/pkg/stt"
 )
 
 const (
@@ -197,7 +197,7 @@ func controlDir(root string) (string, error) {
 	if root == "" {
 		root = os.TempDir()
 	}
-	dir := filepath.Join(root, fmt.Sprintf("sluhach-%d-record", os.Getuid()))
+	dir := filepath.Join(root, fmt.Sprintf("tinyasr-%d-record", os.Getuid()))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create recording control directory: %w", err)
 	}

@@ -1,16 +1,16 @@
-// Package sluhach wires configuration, speech recognition and model
+// Package tinyasr wires configuration, speech recognition and model
 // management into the CLI command tree.
-package sluhach
+package tinyasr
 
 import (
 	"io"
 
-	"sluhach/internal/btprofile"
-	"sluhach/internal/command"
-	"sluhach/internal/config"
+	"tinyasr/internal/btprofile"
+	"tinyasr/internal/command"
+	"tinyasr/internal/config"
 
-	"sluhach/pkg/models"
-	"sluhach/pkg/stt"
+	"tinyasr/pkg/models"
+	"tinyasr/pkg/stt"
 
 	"github.com/spf13/cobra"
 )
@@ -27,15 +27,17 @@ func NewCommand(cfg *config.Config, output io.Writer) *cobra.Command {
 		HeadsetProfiles: cfg.Pactl.HeadsetProfiles,
 	})
 	root := command.New(command.Deps{
-		Recognizer:   stt.New(cfg.ModelDir),
-		Models:       models.New(cfg.ModelDir),
-		Model:        cfg.Model,
-		Input:        cfg.Input,
-		Sources:      cfg.Sources,
-		Language:     cfg.Language,
-		Wait:         cfg.Wait,
-		ClipEnabled:  cfg.Clip.Enabled,
-		PrepareInput: profiles.Prepare,
+		Recognizer:    stt.New(cfg.ModelDir),
+		Models:        models.New(cfg.ModelDir),
+		Model:         cfg.Model,
+		Input:         cfg.Input,
+		Sources:       cfg.Sources,
+		Language:      cfg.Language,
+		Wait:          cfg.Wait,
+		StreamEnabled: cfg.Stream.Enabled,
+		Typing:        cfg.Typing,
+		ClipEnabled:   cfg.Clip.Enabled,
+		PrepareInput:  profiles.Prepare,
 	})
 	if output != nil {
 		root.SetOut(output)

@@ -12,3 +12,4 @@ third_party/tinyasr/build/
 third_party/tinyasr/*.tar.gz
 train/.venv/
 train/data/
+train/exp/

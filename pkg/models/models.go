@@ -28,7 +28,7 @@ const (
 	TinyASRRevision = "39021c5372df3d311c9968583c60331e03ab097b"
 
 	modelExt  = ".tzf"
-	userAgent = "sluhach"
+	userAgent = "tinyasr"
 )
 
 const defaultBaseURL = "https://raw.githubusercontent.com/dkaraush/tinyasr/" + TinyASRRevision + "/models/"
@@ -106,7 +106,7 @@ func ModelPath(modelDir, name string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("model %q not found in %q (run: sluhach models load %s)", name, modelDir, name)
+			return "", fmt.Errorf("model %q not found in %q (run: tinyasr models load %s)", name, modelDir, name)
 		}
 		return "", fmt.Errorf("stat model %q: %w", path, err)
 	}
@@ -161,7 +161,7 @@ func (m *Manager) List(ctx context.Context) ([]Model, error) {
 func (m *Manager) Load(ctx context.Context, name string, progress io.Writer) error {
 	model, ok := findCatalogModel(name)
 	if !ok {
-		return fmt.Errorf("unknown model %q (run: sluhach models available)", name)
+		return fmt.Errorf("unknown model %q (run: tinyasr models available)", name)
 	}
 	if err := os.MkdirAll(m.modelDir, 0o755); err != nil {
 		return fmt.Errorf("create model dir %q: %w", m.modelDir, err)

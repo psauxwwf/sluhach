@@ -77,9 +77,32 @@ type Segment struct {
 	End   float64 `json:"end"`
 }
 
+// SegmentStream is an incremental transcription stream fed with 16 kHz mono
+// float32 PCM chunks.
+type SegmentStream interface {
+	// Push appends audio samples.
+	Push(samples []float32)
+	// Finish marks the end of pushed audio.
+	Finish()
+	// Next returns the next batch of finished text segments.
+	Next() (segments []Segment, ok bool, err error)
+	// Free releases the stream.
+	Free()
+}
+
 // File is a single whole-recording transcription stream.
 type File struct {
 	ptr *C.tinyasr_file
+}
+
+// NewStream creates an incremental transcription stream for exactly one
+// supported language.
+func (m *Models) NewStream(language string) (SegmentStream, error) {
+	file, err := m.NewFile(language)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
 }
 
 // NewFile creates a transcription file for exactly one supported language.

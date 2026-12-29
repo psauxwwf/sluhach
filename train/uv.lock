@@ -983,7 +983,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sluhach-train"
+name = "tinyasr-train"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

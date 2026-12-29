@@ -20,7 +20,7 @@ const (
 	timeout   = 5 * time.Minute
 )
 
-// testEnv runs the sluhach binary with an isolated config, home and model
+// testEnv runs the tinyasr binary with an isolated config, home and model
 // directory.
 type testEnv struct {
 	t          *testing.T
@@ -33,18 +33,18 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	bin := strings.TrimSpace(os.Getenv("SLUHACH_BIN"))
+	bin := strings.TrimSpace(os.Getenv("TINYASR_BIN"))
 	if bin == "" {
-		t.Fatal("SLUHACH_BIN is not set (run task test:e2e)")
+		t.Fatal("TINYASR_BIN is not set (run task test:e2e)")
 	}
 	absBin, err := filepath.Abs(bin)
 	if err != nil {
-		t.Fatalf("resolve SLUHACH_BIN %q: %v", bin, err)
+		t.Fatalf("resolve TINYASR_BIN %q: %v", bin, err)
 	}
 	if info, err := os.Stat(absBin); err != nil {
-		t.Fatalf("SLUHACH_BIN %q: %v", absBin, err)
+		t.Fatalf("TINYASR_BIN %q: %v", absBin, err)
 	} else if info.IsDir() {
-		t.Fatalf("SLUHACH_BIN %q is a directory", absBin)
+		t.Fatalf("TINYASR_BIN %q is a directory", absBin)
 	}
 	root := t.TempDir()
 	return &testEnv{
@@ -65,7 +65,7 @@ func (e *testEnv) environ(extra ...string) []string {
 		case "HOME", "XDG_CONFIG_HOME", "ALSA_CONFIG_PATH":
 			continue
 		}
-		if strings.HasPrefix(name, "SLUHACH_") {
+		if strings.HasPrefix(name, "TINYASR_") {
 			continue
 		}
 		env = append(env, item)
@@ -73,8 +73,9 @@ func (e *testEnv) environ(extra ...string) []string {
 	env = append(env,
 		"HOME="+e.home,
 		"XDG_CONFIG_HOME="+e.configHome,
-		"SLUHACH_MODEL_DIR="+e.modelDir,
-		"SLUHACH_CLIP=false",
+		"TINYASR_MODEL_DIR="+e.modelDir,
+		"TINYASR_CLIP=false",
+		"TINYASR_TYPING=false",
 	)
 	return append(env, extra...)
 }
@@ -89,7 +90,7 @@ func (e *testEnv) run(t *testing.T, extraEnv []string, args ...string) string {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("sluhach %s: %v\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("tinyasr %s: %v\nstdout:\n%s\nstderr:\n%s",
 			strings.Join(args, " "), err, stdout.String(), stderr.String())
 	}
 	return stdout.String()
@@ -99,7 +100,7 @@ func TestModelsLifecycle(t *testing.T) {
 	e := newTestEnv(t)
 
 	help := e.run(t, nil, "--help")
-	for _, want := range []string{"recognize", "models", "clear"} {
+	for _, want := range []string{"reco", "models", "clear"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("help missing %q:\n%s", want, help)
 		}
@@ -184,7 +185,7 @@ func TestRecognizeEndToEnd(t *testing.T) {
 	alsaConfig := writeALSAConfig(t, e.root, fixture)
 	extraEnv := []string{"ALSA_CONFIG_PATH=" + alsaConfig}
 
-	inputs := e.run(t, extraEnv, "recognize", "--list-inputs")
+	inputs := e.run(t, extraEnv, "reco", "--list-inputs")
 	if !strings.Contains(inputs, "e2e") {
 		t.Fatalf("listed inputs missing virtual e2e device:\n%s", inputs)
 	}
@@ -192,7 +193,7 @@ func TestRecognizeEndToEnd(t *testing.T) {
 	for _, language := range []string{"ru", "auto"} {
 		t.Run("language="+language, func(t *testing.T) {
 			out := e.run(t, extraEnv,
-				"recognize",
+				"reco",
 				"--input", "e2e",
 				"--language", language,
 				"--wait", "1",
@@ -237,22 +238,25 @@ func writeALSAConfig(t *testing.T, dir, rawPath string) string {
 func assertRecognized(t *testing.T, out string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("recognize output lines = %d, want 2:\n%s", len(lines), out)
+	if len(lines) < 2 {
+		t.Fatalf("reco output lines = %d, want at least 2:\n%s", len(lines), out)
 	}
 	if !strings.Contains(lines[0], "listening") {
 		t.Fatalf("first output line = %q, want listening", lines[0])
 	}
-	text := strings.ToLower(lines[1])
+	text := strings.ToLower(strings.Join(lines[1:], " "))
 	if !strings.Contains(text, "сегодня мы настроим сервер на linux") {
-		t.Fatalf("recognized text = %q, want Russian phrase", lines[1])
+		t.Fatalf("recognized text = %q, want Russian phrase", text)
 	}
 	for _, want := range []string{"контейнер", "api", "python"} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("recognized text = %q, missing %q", lines[1], want)
+			t.Fatalf("recognized text = %q, missing %q", text, want)
 		}
 	}
 	if strings.Contains(out, "text copied to clipboard") {
 		t.Fatalf("unexpected clipboard message with --no-paste:\n%s", out)
+	}
+	if strings.Contains(out, "paste is not available") {
+		t.Fatalf("unexpected paste message with typing disabled:\n%s", out)
 	}
 }

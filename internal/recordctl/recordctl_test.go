@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"sluhach/pkg/stt"
+	"tinyasr/pkg/stt"
 )
 
 func TestSecondBeginStopsActiveRecording(t *testing.T) {
@@ -55,7 +55,7 @@ func TestSecondBeginStopsActiveRecording(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	socket := filepath.Join(root, fmt.Sprintf("sluhach-%d-record", os.Getuid()), socketName)
+	socket := filepath.Join(root, fmt.Sprintf("tinyasr-%d-record", os.Getuid()), socketName)
 	if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket still exists after Close: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestSecondBeginStopsActiveRecording(t *testing.T) {
 
 func TestBeginReplacesStaleSocket(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, fmt.Sprintf("sluhach-%d-record", os.Getuid()))
+	dir := filepath.Join(root, fmt.Sprintf("tinyasr-%d-record", os.Getuid()))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestBeginReplacesStaleSocket(t *testing.T) {
 
 func TestControlDirectoryMustBePrivate(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, fmt.Sprintf("sluhach-%d-record", os.Getuid()))
+	dir := filepath.Join(root, fmt.Sprintf("tinyasr-%d-record", os.Getuid()))
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

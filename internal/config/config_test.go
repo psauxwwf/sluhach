@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"sluhach/pkg/models"
+	"tinyasr/internal/typing"
+	"tinyasr/pkg/models"
 )
 
 func envLookup(values map[string]string) func(string) string {
@@ -21,7 +22,7 @@ func homeFunc(home string, err error) func() (string, error) {
 
 func writeConfig(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sluhach.yaml")
+	path := filepath.Join(t.TempDir(), "tinyasr.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,12 +46,14 @@ func TestDefaultConfigYAMLMatchesDefaults(t *testing.T) {
 	}
 	want := Config{
 		ConfigPath: path,
-		ModelDir:   "/home/test/.local/share/sluhach",
+		ModelDir:   "/home/test/.local/share/tinyasr",
 		Model:      models.DefaultModel,
 		Sources:    map[string]string{},
 		Language:   "ru",
 		Wait:       3,
-		Clip:       Clip{Enabled: true},
+		Stream:     Stream{Enabled: true},
+		Typing:     typing.Config{Enabled: false},
+		Clip:       Clip{Enabled: false},
 		Pactl:      defaultPactl,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -76,26 +79,30 @@ func TestLoadYAML(t *testing.T) {
 			name: "missing file uses defaults",
 			home: "/home/test",
 			want: Config{
-				ModelDir: "/home/test/.local/share/sluhach",
+				ModelDir: "/home/test/.local/share/tinyasr",
 				Model:    models.DefaultModel,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl:    defaultPactl,
 			},
 		},
 		{
 			name:    "custom absolute model dir",
-			content: "model_dir: /var/lib/sluhach/models\n",
+			content: "model_dir: /var/lib/tinyasr/models\n",
 			home:    "/home/test",
 			want: Config{
-				ModelDir: "/var/lib/sluhach/models",
+				ModelDir: "/var/lib/tinyasr/models",
 				Model:    models.DefaultModel,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl:    defaultPactl,
 			},
 		},
@@ -109,7 +116,9 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl:    defaultPactl,
 			},
 		},
@@ -123,7 +132,9 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl:    defaultPactl,
 			},
 		},
@@ -137,7 +148,9 @@ func TestLoadYAML(t *testing.T) {
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl:    defaultPactl,
 			},
 		},
@@ -151,8 +164,12 @@ input: headset
 sources:
   laptop: "Starship/Matisse Analog"
   headset: "Nothing Ear (3)"
-clip:
+stream:
   enabled: false
+typing:
+  enabled: true
+clip:
+  enabled: true
 pactl:
   enabled: false
   command: /usr/bin/pactl
@@ -167,12 +184,14 @@ pactl:
 				Model:    "custom-model",
 				Language: "en-us",
 				Wait:     8,
+				Stream:   Stream{Enabled: false},
+				Typing:   typing.Config{Enabled: true},
 				Input:    "headset",
 				Sources: map[string]string{
 					"laptop":  "Starship/Matisse Analog",
 					"headset": "Nothing Ear (3)",
 				},
-				Clip: Clip{Enabled: false},
+				Clip: Clip{Enabled: true},
 				Pactl: Pactl{
 					Enabled:         false,
 					Command:         "/usr/bin/pactl",
@@ -188,12 +207,14 @@ pactl:
 			content: "pactl:\n  enabled: false\n",
 			home:    "/home/test",
 			want: Config{
-				ModelDir: "/home/test/.local/share/sluhach",
+				ModelDir: "/home/test/.local/share/tinyasr",
 				Model:    models.DefaultModel,
 				Sources:  map[string]string{},
 				Language: "ru",
 				Wait:     3,
-				Clip:     Clip{Enabled: true},
+				Stream:   Stream{Enabled: true},
+				Typing:   typing.Config{Enabled: false},
+				Clip:     Clip{Enabled: false},
 				Pactl: Pactl{
 					Enabled:         false,
 					Command:         "pactl",
@@ -212,6 +233,8 @@ pactl:
 				languageEnv: "auto",
 				inputEnv:    "laptop",
 				waitEnv:     "7",
+				streamEnv:   "false",
+				typingEnv:   "false",
 				clipEnv:     "true",
 			},
 			content: `model: yaml-model
@@ -228,6 +251,8 @@ clip:
 				Language: "auto",
 				Input:    "laptop",
 				Wait:     7,
+				Stream:   Stream{Enabled: false},
+				Typing:   typing.Config{Enabled: false},
 				Clip:     Clip{Enabled: true},
 				Pactl:    defaultPactl,
 			},
@@ -267,6 +292,18 @@ clip:
 			env:         map[string]string{waitEnv: "soon"},
 			home:        "/home/test",
 			wantErrText: waitEnv,
+		},
+		{
+			name:        "invalid env stream",
+			env:         map[string]string{streamEnv: "sometimes"},
+			home:        "/home/test",
+			wantErrText: streamEnv,
+		},
+		{
+			name:        "invalid env typing",
+			env:         map[string]string{typingEnv: "sometimes"},
+			home:        "/home/test",
+			wantErrText: typingEnv,
 		},
 		{
 			name:        "invalid env clip",
@@ -316,7 +353,7 @@ func TestNewCreatesDefaultConfigAndDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	wantPath := filepath.Join(root, "config", "sluhach", "sluhach.yaml")
+	wantPath := filepath.Join(root, "config", "tinyasr", "tinyasr.yaml")
 	if cfg.ConfigPath != wantPath {
 		t.Fatalf("ConfigPath = %q, want %q", cfg.ConfigPath, wantPath)
 	}

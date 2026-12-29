@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"sluhach/internal/config"
+	"tinyasr/internal/config"
 
 	"github.com/spf13/cobra"
 )
@@ -27,7 +27,7 @@ func TestRootCmdHelp(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	for _, want := range []string{"sluhach", "recognize", "clear", "models"} {
+	for _, want := range []string{"tinyasr", "reco", "clear", "models"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("help missing %q:\n%s", want, out.String())
 		}
@@ -47,7 +47,7 @@ func TestRootCmdUnknownFlag(t *testing.T) {
 func TestRootCmdExtraArgument(t *testing.T) {
 	var out bytes.Buffer
 	cmd := testCommand(t, &out)
-	cmd.SetArgs([]string{"recognize", "extra"})
+	cmd.SetArgs([]string{"reco", "extra"})
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected error for extra argument")

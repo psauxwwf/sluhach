@@ -14,7 +14,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"sluhach/pkg/models"
+	"tinyasr/internal/typing"
+	"tinyasr/pkg/models"
 )
 
 const (
@@ -24,22 +25,24 @@ const (
 	// recording stops.
 	DefaultWait = 3
 
-	defaultConfigDir = "sluhach"
-	configName       = "sluhach.yaml"
+	defaultConfigDir = "tinyasr"
+	configName       = "tinyasr.yaml"
 
-	configPathEnv = "SLUHACH_CONFIG"
-	modelDirEnv   = "SLUHACH_MODEL_DIR"
-	inputEnv      = "SLUHACH_INPUT"
-	languageEnv   = "SLUHACH_LANGUAGE"
-	modelEnv      = "SLUHACH_MODEL"
-	waitEnv       = "SLUHACH_WAIT"
-	clipEnv       = "SLUHACH_CLIP"
+	configPathEnv = "TINYASR_CONFIG"
+	modelDirEnv   = "TINYASR_MODEL_DIR"
+	inputEnv      = "TINYASR_INPUT"
+	languageEnv   = "TINYASR_LANGUAGE"
+	modelEnv      = "TINYASR_MODEL"
+	waitEnv       = "TINYASR_WAIT"
+	streamEnv     = "TINYASR_STREAM"
+	typingEnv     = "TINYASR_TYPING"
+	clipEnv       = "TINYASR_CLIP"
 )
 
-const defaultConfigYAML = `# sluhach configuration file.
+const defaultConfigYAML = `# tinyasr configuration file.
 # Missing values use the defaults shown below.
 
-model_dir: ~/.local/share/sluhach
+model_dir: ~/.local/share/tinyasr
 model: en-ru-uk
 language: ru
 wait: 3
@@ -53,9 +56,21 @@ sources: {}
 #  laptop: "Starship/Matisse HD Audio Controller Analog Stereo"
 #  headset: "Nothing Ear (3)"
 
-# Clipboard: copy recognized text to the system clipboard.
-clip:
+# Streaming output: print recognized segments to the terminal as they become
+# available while recording. Set enabled to false to print only the final text.
+stream:
   enabled: true
+
+# Paste mode: copy recognized text to the clipboard and paste it into the
+# focused window (Ctrl+Shift+V) after recognition. Disabled by default; set
+# enabled to true to paste.
+typing:
+  enabled: false
+
+# Clipboard: copy recognized text to the system clipboard. Disabled by default;
+# set enabled to true to copy.
+clip:
+  enabled: false
 
 # PulseAudio/PipeWire integration for Bluetooth headset profile switching.
 pactl:
@@ -71,6 +86,12 @@ pactl:
     - headset-head-unit
     - headset-head-unit-cvsd
 `
+
+// Stream configures streaming terminal output during recognition.
+type Stream struct {
+	// Enabled prints recognized text segments as they become available.
+	Enabled bool
+}
 
 // Clip configures copying recognized text to the system clipboard.
 type Clip struct {
@@ -108,6 +129,10 @@ type Config struct {
 	// Wait is the default number of seconds of silence before recording
 	// stops.
 	Wait int
+	// Stream configures streaming terminal output during recognition.
+	Stream Stream
+	// Typing configures pasting recognized text into the focused window.
+	Typing typing.Config
 	// Clip configures copying recognized text to the system clipboard.
 	Clip Clip
 	// Pactl configures PulseAudio/PipeWire integration.
@@ -121,8 +146,18 @@ type fileConfig struct {
 	Wait     int               `yaml:"wait"`
 	Input    string            `yaml:"input"`
 	Sources  map[string]string `yaml:"sources"`
+	Stream   fileStream        `yaml:"stream"`
+	Typing   fileTyping        `yaml:"typing"`
 	Clip     fileClip          `yaml:"clip"`
 	Pactl    filePactl         `yaml:"pactl"`
+}
+
+type fileStream struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+type fileTyping struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 type fileClip struct {
@@ -140,12 +175,14 @@ type filePactl struct {
 
 func defaultFileConfig() fileConfig {
 	return fileConfig{
-		ModelDir: "~/.local/share/sluhach",
+		ModelDir: "~/.local/share/tinyasr",
 		Model:    models.DefaultModel,
 		Language: DefaultLanguage,
 		Wait:     DefaultWait,
 		Sources:  map[string]string{},
-		Clip:     fileClip{Enabled: true},
+		Stream:   fileStream{Enabled: true},
+		Typing:   fileTyping{Enabled: false},
+		Clip:     fileClip{Enabled: false},
 		Pactl: filePactl{
 			Enabled:         true,
 			Command:         "pactl",
@@ -283,6 +320,20 @@ func applyEnv(raw *fileConfig, lookup func(string) string) error {
 		}
 		raw.Wait = wait
 	}
+	if value := strings.TrimSpace(lookup(streamEnv)); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", streamEnv, err)
+		}
+		raw.Stream.Enabled = enabled
+	}
+	if value := strings.TrimSpace(lookup(typingEnv)); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", typingEnv, err)
+		}
+		raw.Typing.Enabled = enabled
+	}
 	if value := strings.TrimSpace(lookup(clipEnv)); value != "" {
 		enabled, err := strconv.ParseBool(value)
 		if err != nil {
@@ -325,6 +376,8 @@ func resolve(path string, raw fileConfig, home func() (string, error)) (Config, 
 		Sources:    sources,
 		Language:   language,
 		Wait:       raw.Wait,
+		Stream:     Stream{Enabled: raw.Stream.Enabled},
+		Typing:     typing.Config{Enabled: raw.Typing.Enabled},
 		Clip:       Clip{Enabled: raw.Clip.Enabled},
 		Pactl:      pactl,
 	}, nil

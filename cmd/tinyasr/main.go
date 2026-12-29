@@ -1,4 +1,4 @@
-// Command sluhach records speech from the microphone and recognizes it with
+// Command tinyasr records speech from the microphone and recognizes it with
 // local TinyASR models.
 package main
 
@@ -13,8 +13,8 @@ import (
 	"charm.land/fang/v2"
 	"github.com/spf13/cobra"
 
-	"sluhach/internal/config"
-	"sluhach/internal/sluhach"
+	"tinyasr/internal/config"
+	"tinyasr/internal/tinyasr"
 )
 
 var (
@@ -42,5 +42,5 @@ func main() {
 }
 
 func rootCmd(cfg *config.Config, output io.Writer) *cobra.Command {
-	return sluhach.NewCommand(cfg, output)
+	return tinyasr.NewCommand(cfg, output)
 }

@@ -1,4 +1,4 @@
-module sluhach
+module tinyasr
 
 go 1.27.5
 

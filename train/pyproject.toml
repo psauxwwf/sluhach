@@ -1,5 +1,5 @@
 [project]
-name = "sluhach-train"
+name = "tinyasr-train"
 version = "0.1.0"
 description = "Dataset preparation and TinyASR fine-tuning helpers"
 requires-python = ">=3.13,<3.14"

@@ -1,4 +1,4 @@
-// Package command implements the sluhach command-line interface.
+// Package command implements the tinyasr command-line interface.
 package command
 
 import (
@@ -9,11 +9,12 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"sluhach/internal/config"
-	"sluhach/internal/recordctl"
-	"sluhach/pkg/clipboard"
-	"sluhach/pkg/models"
-	"sluhach/pkg/stt"
+	"tinyasr/internal/config"
+	"tinyasr/internal/recordctl"
+	"tinyasr/internal/typing"
+	"tinyasr/pkg/clipboard"
+	"tinyasr/pkg/models"
+	"tinyasr/pkg/stt"
 
 	"charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
@@ -22,6 +23,7 @@ import (
 const (
 	recordStopped = "stopping recording"
 	copiedToClip  = "text copied to clipboard"
+	pasteNotice   = "paste is not available"
 	listen        = "listening"
 )
 
@@ -32,6 +34,20 @@ type Recognizer interface {
 	// empty input selects the default input device. Language is a speech
 	// language hint; empty or "auto" selects automatic language handling.
 	Start(ctx context.Context, model string, wait int, input string, language string) (string, error)
+	// StartStream is like Start but prints recognized segments through sink as
+	// they become available while recording.
+	StartStream(ctx context.Context, model string, wait int, input string, language string, sink stt.SegmentSink) (string, error)
+}
+
+// Typist pastes recognized text into the window that currently has keyboard
+// focus.
+type Typist interface {
+	// Start establishes the paste session.
+	Start(ctx context.Context) error
+	// Type sends recognized text to be pasted.
+	Type(text string) error
+	// Close finishes the session and releases the helper.
+	Close() error
 }
 
 // ModelManager manages local and remote speech recognition models.
@@ -72,9 +88,17 @@ type Deps struct {
 	// Wait is the default number of seconds of silence before recording
 	// stops.
 	Wait int
+	// StreamEnabled prints recognized segments to the terminal as they become
+	// available while recording.
+	StreamEnabled bool
+	// Typing configures pasting recognized text into the focused window.
+	Typing typing.Config
 	// ClipEnabled copies recognized text to the system clipboard. When false,
 	// the clipboard is left untouched unless --no-paste=false is passed.
 	ClipEnabled bool
+	// Typist optionally replaces the default paste client. Nil uses the
+	// client built from Typing.
+	Typist Typist
 	// PrepareInput optionally prepares the selected input before recording
 	// (for example, switching a Bluetooth card to a profile with a
 	// microphone) and returns a cleanup that restores the previous state.
@@ -84,6 +108,9 @@ type Deps struct {
 	ListInputs func() ([]stt.InputDevice, error)
 	// Copy writes recognized text to the clipboard.
 	Copy func(text string) error
+	// ClearToken removes the cached xdg-desktop-portal restore token. Nil uses
+	// the system cache path.
+	ClearToken func() error
 }
 
 type command struct {
@@ -94,14 +121,19 @@ type recognizeConfig struct {
 	Model    string
 	Wait     int
 	NoPaste  bool
+	Type     bool
+	Stream   bool
 	Input    string
 	Language string
 }
 
-// New builds the root sluhach command tree.
+// New builds the root tinyasr command tree.
 func New(deps Deps) *cobra.Command {
 	if deps.Copy == nil {
 		deps.Copy = clipboard.Copy
+	}
+	if deps.ClearToken == nil {
+		deps.ClearToken = typing.ClearRestoreToken
 	}
 	if deps.Model == "" {
 		deps.Model = models.DefaultModel
@@ -126,7 +158,7 @@ func New(deps Deps) *cobra.Command {
 
 func (cmd *command) rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:               "sluhach",
+		Use:               "tinyasr",
 		Short:             "Simple speech-to-text tool",
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, _ []string) error { return c.Help() },
@@ -146,12 +178,14 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 		model      string
 		wait       int
 		noPaste    bool
+		typeOn     bool
+		streamOn   bool
 		input      string
 		listInputs bool
 		language   string
 	)
 	recognize := &cobra.Command{
-		Use:   "recognize",
+		Use:   "reco",
 		Short: "Recognize speech",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -162,6 +196,8 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 				Model:    model,
 				Wait:     wait,
 				NoPaste:  noPaste,
+				Type:     typeOn,
+				Stream:   streamOn,
 				Input:    input,
 				Language: language,
 			}, c.OutOrStdout())
@@ -170,6 +206,8 @@ func (cmd *command) recognizeCmd() *cobra.Command {
 	recognize.Flags().StringVarP(&model, "model", "m", cmd.deps.Model, "model name from the catalog or path to a .tzf file")
 	recognize.Flags().IntVarP(&wait, "wait", "w", cmd.deps.Wait, "Seconds of silence before stop")
 	recognize.Flags().BoolVarP(&noPaste, "no-paste", "", !cmd.deps.ClipEnabled, "Do not copy recognized text to clipboard")
+	recognize.Flags().BoolVarP(&typeOn, "type", "t", cmd.deps.Typing.Enabled, "paste recognized text into the focused window after recognition")
+	recognize.Flags().BoolVarP(&streamOn, "stream", "", cmd.deps.StreamEnabled, "print recognized segments as they become available while recording")
 	recognize.Flags().StringVarP(&input, "input", "i", cmd.deps.Input, "microphone input device index, name or source alias (empty uses the default device)")
 	recognize.Flags().StringVarP(&language, "language", "l", cmd.deps.Language, "speech language code (\"auto\" autodetects)")
 	recognize.Flags().BoolVar(&listInputs, "list-inputs", false, "list available input devices and exit")
@@ -219,18 +257,37 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	stopWatch := context.AfterFunc(ctx, func() {
 		cancelRun(stt.ErrStopRequested)
 	})
-	out, err := cmd.recognizePrepared(prepareCtx, input, func() (string, error) {
+	streamed := false
+	recognize := func() (string, error) {
 		return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, input, language)
-	})
+	}
+	if cfg.Stream {
+		recognize = func() (string, error) {
+			return cmd.deps.Recognizer.StartStream(recordCtx, cfg.Model, cfg.Wait, input, language, func(text string) error {
+				text = strings.TrimSpace(text)
+				if text == "" {
+					return nil
+				}
+				if _, err := fmt.Fprintln(output, text); err != nil {
+					return fmt.Errorf("write output: %w", err)
+				}
+				streamed = true
+				return nil
+			})
+		}
+	}
+	out, err := cmd.recognizePrepared(prepareCtx, input, recognize)
 	stopWatch()
 	if err != nil {
-		return fmt.Errorf("recognize: %w", err)
+		return fmt.Errorf("reco: %w", err)
 	}
 	if out == "" {
 		return nil
 	}
-	if _, err := fmt.Fprintln(output, out); err != nil {
-		return fmt.Errorf("write output: %w", err)
+	if !streamed {
+		if _, err := fmt.Fprintln(output, out); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
 	}
 	if !cfg.NoPaste {
 		if err := cmd.deps.Copy(out); err != nil {
@@ -240,7 +297,32 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 			return fmt.Errorf("write output: %w", err)
 		}
 	}
+	if cfg.Type {
+		if err := cmd.paste(ctx, out, cfg.NoPaste); err != nil {
+			if _, werr := fmt.Fprintf(output, "%s: %v\n", pasteNotice, err); werr != nil {
+				return fmt.Errorf("write output: %w", werr)
+			}
+		}
+	}
 	return nil
+}
+
+// paste pastes text into the currently focused window. When preserveClipboard
+// is true, the previous clipboard contents are restored after pasting.
+func (cmd *command) paste(ctx context.Context, text string, preserveClipboard bool) error {
+	typist := cmd.deps.Typist
+	if typist == nil {
+		cfg := cmd.deps.Typing
+		cfg.Enabled = true
+		cfg.PreserveClipboard = preserveClipboard
+		typist = typing.New(cfg)
+	}
+	if err := typist.Start(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
+	typeErr := typist.Type(text)
+	closeErr := typist.Close()
+	return errors.Join(typeErr, closeErr)
 }
 
 func (cmd *command) recognizePrepared(
@@ -311,7 +393,7 @@ func normalizeLanguage(language string) string {
 func (cmd *command) clearCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "clear",
-		Short: "Remove all downloaded models",
+		Short: "Remove all downloaded models and the cached portal token",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return cmd.runClear(c.Context())
@@ -322,6 +404,9 @@ func (cmd *command) clearCmd() *cobra.Command {
 func (cmd *command) runClear(ctx context.Context) error {
 	if err := cmd.deps.Models.Clear(ctx); err != nil {
 		return fmt.Errorf("clear models: %w", err)
+	}
+	if err := cmd.deps.ClearToken(); err != nil {
+		return fmt.Errorf("clear portal token: %w", err)
 	}
 	return nil
 }
