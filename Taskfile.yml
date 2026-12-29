@@ -27,6 +27,9 @@ vars:
   TINYASR_INCLUDE: "{{.TINYASR_DIR}}/include"
   TINYASR_LIB: "{{.TINYASR_DIR}}/lib"
   TINYASR_SRC: "{{.TINYASR_DIR}}/src"
+  TINYASR_PATCH: "{{.TINYASR_DIR}}/vad-api.patch"
+  TINYASR_PATCH_MARKER: "{{.TINYASR_SRC}}/.vad-api.patch"
+  TINYASR_LIB_MARKER: "{{.TINYASR_LIB}}/.vad-api.patch"
   TINYASR_ARCHIVE: "{{.TINYASR_DIR}}/tinyasr-{{.TINYASR_REV}}.tar.gz"
   TINYASR_SOURCE_URL: "https://github.com/dkaraush/tinyasr/archive/{{.TINYASR_REV}}.tar.gz"
   CGO_CFLAGS: "-I{{.TINYASR_INCLUDE}}"
@@ -133,21 +136,29 @@ tasks:
     desc: Download and extract TinyASR source
     status:
       - test -f "{{.TINYASR_SRC}}/Cargo.toml"
+      - cmp -s "{{.TINYASR_PATCH}}" "{{.TINYASR_PATCH_MARKER}}"
     cmds:
-      - mkdir -p "{{.TINYASR_SRC}}"
-      - curl -fsSL "{{.TINYASR_SOURCE_URL}}" -o "{{.TINYASR_ARCHIVE}}"
-      - tar -xzf "{{.TINYASR_ARCHIVE}}" -C "{{.TINYASR_SRC}}" --strip-components=1
-      - rm -f "{{.TINYASR_ARCHIVE}}"
+      - |
+        if [ ! -f "{{.TINYASR_SRC}}/Cargo.toml" ]; then
+          mkdir -p "{{.TINYASR_SRC}}"
+          curl -fsSL "{{.TINYASR_SOURCE_URL}}" -o "{{.TINYASR_ARCHIVE}}"
+          tar -xzf "{{.TINYASR_ARCHIVE}}" -C "{{.TINYASR_SRC}}" --strip-components=1
+          rm -f "{{.TINYASR_ARCHIVE}}"
+        fi
+      - patch -d "{{.TINYASR_SRC}}" -p1 < "{{.TINYASR_PATCH}}"
+      - cp "{{.TINYASR_PATCH}}" "{{.TINYASR_PATCH_MARKER}}"
 
   tinyasr:lib:
     desc: Build libtinyasr.a from source with Cargo
     status:
       - test -f "{{.TINYASR_LIB}}/libtinyasr.a"
+      - cmp -s "{{.TINYASR_PATCH}}" "{{.TINYASR_LIB_MARKER}}"
     cmds:
       - task: tinyasr:source
       - cargo build --release --features c-api --manifest-path "{{.TINYASR_SRC}}/Cargo.toml"
       - mkdir -p "{{.TINYASR_LIB}}"
       - cp "{{.TINYASR_SRC}}/target/release/libtinyasr.a" "{{.TINYASR_LIB}}/libtinyasr.a"
+      - cp "{{.TINYASR_PATCH}}" "{{.TINYASR_LIB_MARKER}}"
 
   tinyasr:shared:
     desc: Link libtinyasr.so from the static library for Python benchmarks

@@ -16,25 +16,29 @@ ARG TINYASR_REV=39021c5372df3d311c9968583c60331e03ab097b
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        ca-certificates curl \
+        ca-certificates curl patch \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build/third_party/tinyasr
+COPY third_party/tinyasr/vad-api.patch /tmp/vad-api.patch
 RUN mkdir -p src \
     && curl -fsSL "https://github.com/dkaraush/tinyasr/archive/${TINYASR_REV}.tar.gz" \
        -o /tmp/tinyasr.tar.gz \
     && tar -xzf /tmp/tinyasr.tar.gz -C src --strip-components=1 \
-    && rm -f /tmp/tinyasr.tar.gz
+    && rm -f /tmp/tinyasr.tar.gz \
+    && patch -d src -p1 < /tmp/vad-api.patch
 
 FROM rust:1-bookworm AS tinyasr
 
 WORKDIR /build/third_party/tinyasr
 COPY --from=tinyasr-source /build/third_party/tinyasr/src ./src
+COPY third_party/tinyasr/vad-api.patch /tmp/vad-api.patch
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/third_party/tinyasr/src/target \
     cargo build --release --features c-api --manifest-path src/Cargo.toml \
     && mkdir -p lib \
-    && cp src/target/release/libtinyasr.a lib/libtinyasr.a
+    && cp src/target/release/libtinyasr.a lib/libtinyasr.a \
+    && cp /tmp/vad-api.patch lib/.vad-api.patch
 
 FROM base AS builder
 

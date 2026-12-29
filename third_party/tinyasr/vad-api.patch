@@ -1,0 +1,45 @@
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -21,6 +21,42 @@
+     out: Vec<u8>,
+ }
+ 
++pub struct CVad {
++    m: &'static Models,
++    st: crate::vad::VadState,
++    in_speech: bool,
++}
++
++/// Voice activity stream using the model's Silero VAD and hysteresis thresholds.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_vad_new(m: *const Models) -> *mut CVad {
++    let Some(m) = (unsafe { m.as_ref() }) else { return core::ptr::null_mut() };
++    let m: &'static Models = unsafe { &*(m as *const Models) };
++    Box::into_raw(Box::new(CVad { m, st: crate::vad::VadState::new(), in_speech: false }))
++}
++
++/// Feed mono 16 kHz float samples (complete 512-sample chunks) and return 1 while speech is active.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_vad_push(v: *mut CVad, pcm: *const f32, n: usize) -> i32 {
++    let Some(v) = (unsafe { v.as_mut() }) else { return 0 };
++    let input = unsafe { samples(pcm, n) };
++    let mut speech = v.in_speech;
++    for chunk in input.chunks_exact(crate::vad::CHUNK) {
++        let p = v.m.vad.chunk(&mut v.st, chunk);
++        speech = p > v.m.asr.vad_on || (speech && p > v.m.asr.vad_off);
++    }
++    v.in_speech = speech;
++    speech as i32
++}
++
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_vad_free(v: *mut CVad) {
++    if !v.is_null() {
++        // SAFETY: v came from tinyasr_vad_new.
++        drop(unsafe { Box::from_raw(v) });
++    }
++}
++
+ /// # Safety: p is null or points to n bytes.
+ unsafe fn bytes<'a>(p: *const u8, n: usize) -> Option<&'a [u8]> {
+     if p.is_null() { None } else { Some(unsafe { core::slice::from_raw_parts(p, n) }) }

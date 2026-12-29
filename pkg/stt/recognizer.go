@@ -38,6 +38,7 @@ type engine interface {
 	Languages() []string
 	Transcribe(language string, samples []float32) (string, error)
 	NewStream(language string) (tinyasr.SegmentStream, error)
+	NewVAD() tinyasr.VADDetector
 	Free()
 }
 
@@ -56,8 +57,7 @@ type Recognizer struct {
 	loadLID    func(path, vadPath string) (languageDetector, error)
 	newCapture func(input string) audioCapture
 
-	maxDuration      time.Duration
-	silenceThreshold float32
+	maxDuration time.Duration
 }
 
 // recording is the audio collected during one recording session.
@@ -83,8 +83,7 @@ func New(modelDir string) *Recognizer {
 		newCapture: func(input string) audioCapture {
 			return &portaudioCapture{input: input}
 		},
-		maxDuration:      defaultMaxDuration,
-		silenceThreshold: defaultSilenceThreshold,
+		maxDuration: defaultMaxDuration,
 	}
 }
 
@@ -110,8 +109,13 @@ func (s *Recognizer) Start(ctx context.Context, name string, wait int, input str
 		return "", err
 	}
 	defer eng.Free()
+	vad := eng.NewVAD()
+	if vad == nil {
+		return "", errors.New("create voice activity detector")
+	}
+	defer vad.Free()
 
-	rec, err := s.recordWithSamples(ctx, wait, input, ready, nil)
+	rec, err := s.recordWithSamples(ctx, wait, input, ready, vad, nil)
 	if err != nil {
 		return "", err
 	}
@@ -161,6 +165,11 @@ func (s *Recognizer) StartStream(
 		return "", err
 	}
 	defer eng.Free()
+	vad := eng.NewVAD()
+	if vad == nil {
+		return "", errors.New("create voice activity detector")
+	}
+	defer vad.Free()
 
 	var (
 		stream tinyasr.SegmentStream
@@ -262,7 +271,7 @@ func (s *Recognizer) StartStream(
 		return nil
 	}
 
-	rec, err := s.recordWithSamples(ctx, wait, input, ready, onSamples)
+	rec, err := s.recordWithSamples(ctx, wait, input, ready, vad, onSamples)
 	if err != nil {
 		return "", err
 	}
@@ -367,6 +376,7 @@ func (s *Recognizer) recordWithSamples(
 	wait int,
 	input string,
 	ready func() error,
+	vad tinyasr.VADDetector,
 	onSamples func(samples []float32, hasSpeech bool) error,
 ) (recording, error) {
 	capture := s.newCapture(input)
@@ -404,10 +414,14 @@ func (s *Recognizer) recordWithSamples(
 	}
 	defer func() { _ = stop() }()
 
-	detector := newSilenceDetector(s.silenceThreshold, time.Duration(wait)*time.Second)
+	detector := newSilenceDetector(time.Duration(wait) * time.Second)
 	maxSamples := samplesForDuration(s.maxDuration)
-	var buffer []float32
-	var streamErr error
+	var (
+		buffer       []float32
+		vadProcessed int
+		speechState  bool
+		streamErr    error
+	)
 
 	// accept appends a chunk and reports whether recording should stop.
 	accept := func(chunk audioChunk) (bool, error) {
@@ -421,9 +435,23 @@ func (s *Recognizer) recordWithSamples(
 			limitReached = true
 		}
 		if len(accepted) > 0 {
+			prevLen := len(buffer)
 			buffer = append(buffer, accepted...)
 			acceptedEnd := chunk.at.Add(-samplesDuration(len(chunk.samples) - len(accepted)))
-			stopBySilence := detector.feed(accepted, acceptedEnd)
+			acceptedStart := acceptedEnd.Add(-samplesDuration(len(accepted)))
+			stopBySilence := false
+			for vadProcessed+vadFrameSamples <= len(buffer) {
+				frameEnd := acceptedStart.Add(samplesDuration(vadProcessed + vadFrameSamples - prevLen))
+				speechState = vad.Push(buffer[vadProcessed : vadProcessed+vadFrameSamples])
+				vadProcessed += vadFrameSamples
+				if detector.feed(speechState, frameEnd) {
+					stopBySilence = true
+					break
+				}
+			}
+			if !stopBySilence && vadProcessed < len(buffer) && !speechState {
+				stopBySilence = detector.silence(acceptedEnd)
+			}
 			if onSamples != nil {
 				if err := onSamples(accepted, detector.hasSpeech); err != nil {
 					return true, err

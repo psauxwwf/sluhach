@@ -3,6 +3,7 @@ package stt
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,38 @@ type fakeEngine struct {
 	streamFactory func(language string) (tinyasr.SegmentStream, error)
 	streamErr     error
 	streamLangs   []string
+	vad           tinyasr.VADDetector
 	freed         bool
+}
+
+type fakeVAD struct {
+	mu        sync.Mutex
+	threshold float32
+	push      func([]float32) bool
+	frames    int
+	freed     bool
+}
+
+func (v *fakeVAD) Push(frame []float32) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.frames++
+	if v.push != nil {
+		return v.push(frame)
+	}
+	var sum float64
+	for _, sample := range frame {
+		x := float64(sample)
+		sum += x * x
+	}
+	rms := float32(math.Sqrt(sum / float64(len(frame))))
+	return rms >= v.threshold
+}
+
+func (v *fakeVAD) Free() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.freed = true
 }
 
 func (f *fakeEngine) Languages() []string {
@@ -139,6 +171,16 @@ func (f *fakeEngine) NewStream(language string) (tinyasr.SegmentStream, error) {
 		return factory(language)
 	}
 	return &fakeStream{lang: language}, nil
+}
+
+func (f *fakeEngine) NewVAD() tinyasr.VADDetector {
+	f.mu.Lock()
+	vad := f.vad
+	f.mu.Unlock()
+	if vad != nil {
+		return vad
+	}
+	return &fakeVAD{threshold: 0.02}
 }
 
 func (f *fakeEngine) Free() {
@@ -467,11 +509,11 @@ func TestStartSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 }
 
 func TestStartStopsAfterWaitSilence(t *testing.T) {
-	speech := constantSamples(0.5, 800)
-	silence := constantSamples(0.001, 16000)
+	speech := constantSamples(0.5, 15*vadFrameSamples) // 480 ms
+	silence := constantSamples(0.001, 16000)           // 1 s
 	capture := &fakeCapture{chunks: []audioChunk{
-		{samples: speech, at: time.Unix(0, 0).Add(50 * time.Millisecond)},
-		{samples: silence, at: time.Unix(0, 0).Add(1050 * time.Millisecond)},
+		{samples: speech, at: time.Unix(0, 0).Add(480 * time.Millisecond)},
+		{samples: silence, at: time.Unix(0, 0).Add(1480 * time.Millisecond)},
 	}}
 	eng := &fakeEngine{langs: []string{"ru"}, text: "done"}
 	s, _ := newTestRecognizer(t, capture, eng, nil)
@@ -512,8 +554,8 @@ func TestStartContextCanceledDuringRecording(t *testing.T) {
 		t.Fatal("capture did not start")
 	}
 	capture.send(audioChunk{
-		samples: constantSamples(0.1, silenceWindowSamples),
-		at:      time.Unix(0, 0).Add(20 * time.Millisecond),
+		samples: constantSamples(0.1, vadFrameSamples),
+		at:      time.Unix(0, 0).Add(32 * time.Millisecond),
 	})
 	cancel()
 
@@ -559,8 +601,8 @@ func TestStartStopRequestedTranscribes(t *testing.T) {
 		t.Fatal("capture did not start")
 	}
 	capture.send(audioChunk{
-		samples: constantSamples(0.006, silenceWindowSamples),
-		at:      time.Unix(0, 0).Add(20 * time.Millisecond),
+		samples: constantSamples(0.006, vadFrameSamples),
+		at:      time.Unix(0, 0).Add(32 * time.Millisecond),
 	})
 	cancel(ErrStopRequested)
 
@@ -668,8 +710,8 @@ func TestStartStreamEmitsSegmentsWhileRecording(t *testing.T) {
 		t.Fatal("capture did not start")
 	}
 	capture.send(audioChunk{
-		samples: constantSamples(0.5, 800),
-		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+		samples: constantSamples(0.5, 4*vadFrameSamples), // 128 ms
+		at:      time.Unix(0, 0).Add(128 * time.Millisecond),
 	})
 	select {
 	case text := <-sinkCh:
@@ -680,8 +722,8 @@ func TestStartStreamEmitsSegmentsWhileRecording(t *testing.T) {
 		t.Fatal("first segment was not streamed while recording")
 	}
 	capture.send(audioChunk{
-		samples: constantSamples(0.5, 800),
-		at:      time.Unix(0, 0).Add(100 * time.Millisecond),
+		samples: constantSamples(0.5, 4*vadFrameSamples), // 128 ms
+		at:      time.Unix(0, 0).Add(256 * time.Millisecond),
 	})
 	select {
 	case text := <-sinkCh:
@@ -692,8 +734,8 @@ func TestStartStreamEmitsSegmentsWhileRecording(t *testing.T) {
 		t.Fatal("second segment was not streamed while recording")
 	}
 	capture.send(audioChunk{
-		samples: constantSamples(0.001, 16000),
-		at:      time.Unix(0, 0).Add(1100 * time.Millisecond),
+		samples: constantSamples(0.001, 16000), // 1 s
+		at:      time.Unix(0, 0).Add(1256 * time.Millisecond),
 	})
 
 	select {

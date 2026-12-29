@@ -126,6 +126,14 @@ typedef void (*tinyasr_parallel_for)(void *user, size_t n, tinyasr_task task, vo
 void tinyasr_set_threads(tinyasr_models *m, uint32_t threads);
 void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_for, void *user, uint32_t threads);
 
+/* Voice activity detection with the model's Silero VAD and its speech hysteresis thresholds.
+ * Feed mono 16 kHz float audio in consecutive 512-sample chunks (the state carries between calls). Returns 1 while
+ * speech is active after the last complete chunk. The VAD stream must be freed before the models it uses. */
+typedef struct tinyasr_vad tinyasr_vad;
+tinyasr_vad *tinyasr_vad_new(const tinyasr_models *m);
+int tinyasr_vad_push(tinyasr_vad *v, const float *pcm, size_t n);
+void tinyasr_vad_free(tinyasr_vad *v);
+
 /* Live audio. lang: the one language to recognize in: a code of tinyasr_lang (any case), or a plain language the model
  * has variants of ("uz": its first, "uz-Latn"; so pass the exact code when the script or variant matters, and
  * "ku-Kurmanji" or "ku-Sorani", not "ku"). NULL, "", a list, or a language the model lacks: returns NULL with the

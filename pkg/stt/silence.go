@@ -1,75 +1,44 @@
 package stt
 
-import (
-	"math"
-	"time"
-)
+import "time"
 
 const (
 	// sampleRate is the PCM sample rate expected by tinyasr.
 	sampleRate = 16000
-	// silenceWindowSamples is the analysis window for the speech energy
-	// detector (20 ms at 16 kHz).
-	silenceWindowSamples = sampleRate / 50
-	// defaultSilenceThreshold is the RMS threshold separating speech from
-	// background noise. Quiet windows below it are treated as silence.
-	defaultSilenceThreshold = 0.02
+	// vadFrameSamples is the number of samples in one Silero VAD chunk (32 ms).
+	vadFrameSamples = 512
 )
 
-// silenceDetector tracks speech activity and trailing silence in 16 kHz mono
-// PCM. Leading silence (before any speech) never triggers a stop; only silence
-// after detected speech for at least wait does.
+// silenceDetector tracks speech activity and trailing silence after speech.
+// Leading silence (before any speech) never triggers a stop.
 type silenceDetector struct {
-	threshold float32
-	wait      time.Duration
+	wait time.Duration
 
 	hasSpeech     bool
 	lastSpeechEnd time.Time
 }
 
-func newSilenceDetector(threshold float32, wait time.Duration) *silenceDetector {
-	return &silenceDetector{threshold: threshold, wait: wait}
+func newSilenceDetector(wait time.Duration) *silenceDetector {
+	return &silenceDetector{wait: wait}
 }
 
-// feed processes samples whose last sample was captured at now and reports
-// whether recording should stop. Samples are split into short windows and
-// classified by RMS energy against the configured threshold. Timestamps are
-// derived from now and the sample count so callers and tests can supply
-// synthetic time.
-func (d *silenceDetector) feed(samples []float32, now time.Time) bool {
-	if len(samples) == 0 {
+// feed records whether the VAD frame ending at frameEnd contains speech and
+// reports whether recording should stop after the configured silence wait.
+func (d *silenceDetector) feed(speech bool, frameEnd time.Time) bool {
+	if speech {
+		d.hasSpeech = true
+		d.lastSpeechEnd = frameEnd
 		return false
 	}
-	blockStart := now.Add(-samplesDuration(len(samples)))
-	for start := 0; start < len(samples); start += silenceWindowSamples {
-		end := min(start+silenceWindowSamples, len(samples))
-		windowEnd := blockStart.Add(samplesDuration(end))
-		if windowRMS(samples[start:end]) >= d.threshold {
-			d.hasSpeech = true
-			d.lastSpeechEnd = windowEnd
-			continue
-		}
-		if !d.hasSpeech {
-			continue
-		}
-		if windowEnd.Sub(d.lastSpeechEnd) >= d.wait {
-			return true
-		}
-	}
-	return false
+	return d.silence(frameEnd)
 }
 
-// windowRMS returns the root mean square amplitude of a window.
-func windowRMS(samples []float32) float32 {
-	if len(samples) == 0 {
-		return 0
+// silence reports whether enough time has passed since the last speech frame.
+func (d *silenceDetector) silence(now time.Time) bool {
+	if !d.hasSpeech {
+		return false
 	}
-	var sum float64
-	for _, sample := range samples {
-		v := float64(sample)
-		sum += v * v
-	}
-	return float32(math.Sqrt(sum / float64(len(samples))))
+	return now.Sub(d.lastSpeechEnd) >= d.wait
 }
 
 func samplesDuration(n int) time.Duration {

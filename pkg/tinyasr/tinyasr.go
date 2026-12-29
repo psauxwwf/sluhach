@@ -55,6 +55,56 @@ func (m *Models) Free() {
 	m.ptr = nil
 }
 
+// VADDetector reports whether speech is active in mono 16 kHz audio. Push
+// must be called with consecutive 512-sample frames.
+type VADDetector interface {
+	// Push processes a 512-sample frame and reports whether speech is active.
+	Push(frame []float32) bool
+	// Free releases the detector.
+	Free()
+}
+
+// vadChunkSamples is the number of samples Silero VAD consumes per chunk.
+const vadChunkSamples = 512
+
+// VAD is a speech activity stream backed by the model's Silero VAD.
+type VAD struct {
+	ptr *C.tinyasr_vad
+}
+
+// NewVAD creates a voice activity detector using the model's Silero VAD and
+// speech thresholds.
+func (m *Models) NewVAD() VADDetector {
+	if m == nil || m.ptr == nil {
+		return nil
+	}
+	ptr := C.tinyasr_vad_new(m.ptr)
+	if ptr == nil {
+		return nil
+	}
+	return &VAD{ptr: ptr}
+}
+
+// Push processes consecutive 512-sample frames and reports whether speech is
+// active. If frame contains multiple complete chunks, the state after the
+// last chunk is returned.
+func (v *VAD) Push(frame []float32) bool {
+	if v == nil || v.ptr == nil || len(frame) < vadChunkSamples {
+		return false
+	}
+	n := len(frame) / vadChunkSamples * vadChunkSamples
+	return C.tinyasr_vad_push(v.ptr, (*C.float)(unsafe.Pointer(&frame[0])), C.size_t(n)) != 0
+}
+
+// Free releases the VAD stream. It is safe to call multiple times.
+func (v *VAD) Free() {
+	if v == nil || v.ptr == nil {
+		return
+	}
+	C.tinyasr_vad_free(v.ptr)
+	v.ptr = nil
+}
+
 // Languages returns the language codes supported by the loaded model.
 func (m *Models) Languages() []string {
 	if m == nil || m.ptr == nil {
