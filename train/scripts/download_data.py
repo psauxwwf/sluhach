@@ -67,6 +67,32 @@ def patch_tinyasr() -> None:
     )
     print(f"Patched missing import os in {path}", flush=True)
 
+    checkpoint_path = DATA_DIR / "tinyasr/train/checkpoint.py"
+    checkpoint_text = checkpoint_path.read_text(encoding="utf-8")
+    old_load = "torch.load(path, map_location='cpu', weights_only=True)"
+    if old_load in checkpoint_text:
+        checkpoint_path.write_text(
+            checkpoint_text.replace(
+                old_load, "torch.load(path, map_location='cpu', weights_only=False)", 1
+            ),
+            encoding="utf-8",
+        )
+        print(f"Patched checkpoint loading in {checkpoint_path}", flush=True)
+
+    export_path = DATA_DIR / "tinyasr/train/support/export_tzf.py"
+    export_text = export_path.read_text(encoding="utf-8")
+    if "\nimport os\n" not in export_text:
+        old_imports = "import struct\nimport sys\n"
+        if old_imports not in export_text:
+            raise RuntimeError(f"Unexpected import block in {export_path}")
+        export_path.write_text(
+            export_text.replace(
+                old_imports, "import os\nimport struct\nimport sys\n", 1
+            ),
+            encoding="utf-8",
+        )
+        print(f"Patched missing import os in {export_path}", flush=True)
+
 
 def download_icefall() -> None:
     head = subprocess.run(
