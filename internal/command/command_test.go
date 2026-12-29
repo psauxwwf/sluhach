@@ -31,7 +31,7 @@ type fakeRecognizer struct {
 	language     string
 }
 
-func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, input string, language string) (string, error) {
+func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, input string, language string, ready func() error) (string, error) {
 	f.mu.Lock()
 	f.called = true
 	f.calls++
@@ -40,6 +40,11 @@ func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, inpu
 	f.input = input
 	f.language = language
 	f.mu.Unlock()
+	if ready != nil {
+		if err := ready(); err != nil {
+			return "", err
+		}
+	}
 	if f.calledCh != nil {
 		select {
 		case f.calledCh <- struct{}{}:
@@ -56,7 +61,7 @@ func (f *fakeRecognizer) Start(ctx context.Context, model string, wait int, inpu
 	return f.text, f.err
 }
 
-func (f *fakeRecognizer) StartStream(ctx context.Context, model string, wait int, input string, language string, sink stt.SegmentSink) (string, error) {
+func (f *fakeRecognizer) StartStream(ctx context.Context, model string, wait int, input string, language string, sink stt.SegmentSink, ready func() error) (string, error) {
 	f.mu.Lock()
 	f.called = true
 	f.calls++
@@ -67,6 +72,11 @@ func (f *fakeRecognizer) StartStream(ctx context.Context, model string, wait int
 	f.language = language
 	segments := append([]string(nil), f.segments...)
 	f.mu.Unlock()
+	if ready != nil {
+		if err := ready(); err != nil {
+			return "", err
+		}
+	}
 	if f.calledCh != nil {
 		select {
 		case f.calledCh <- struct{}{}:

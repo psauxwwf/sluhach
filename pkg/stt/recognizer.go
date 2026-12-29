@@ -95,7 +95,7 @@ func New(modelDir string) *Recognizer {
 // transcribes the audio captured so far. An empty input selects the default
 // input device; an empty or "auto" language uses tinylid to choose among the
 // model's languages.
-func (s *Recognizer) Start(ctx context.Context, name string, wait int, input string, language string) (string, error) {
+func (s *Recognizer) Start(ctx context.Context, name string, wait int, input string, language string, ready func() error) (string, error) {
 	if wait < 0 {
 		return "", fmt.Errorf("wait must not be negative: %d", wait)
 	}
@@ -111,7 +111,7 @@ func (s *Recognizer) Start(ctx context.Context, name string, wait int, input str
 	}
 	defer eng.Free()
 
-	rec, err := s.record(ctx, wait, input)
+	rec, err := s.recordWithSamples(ctx, wait, input, ready, nil)
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +133,8 @@ func (s *Recognizer) Start(ctx context.Context, name string, wait int, input str
 // StartStream is like Start but prints recognized segments through sink as
 // they become available during recording, using TinyASR's incremental
 // full-context file transcription. It returns all recognized segments joined
-// with a single space.
+// with a single space. ready is called once audio capture has started; a
+// non-nil error from ready stops recording and is returned.
 func (s *Recognizer) StartStream(
 	ctx context.Context,
 	name string,
@@ -141,6 +142,7 @@ func (s *Recognizer) StartStream(
 	input string,
 	language string,
 	sink SegmentSink,
+	ready func() error,
 ) (string, error) {
 	if wait < 0 {
 		return "", fmt.Errorf("wait must not be negative: %d", wait)
@@ -260,7 +262,7 @@ func (s *Recognizer) StartStream(
 		return nil
 	}
 
-	rec, err := s.recordWithSamples(ctx, wait, input, onSamples)
+	rec, err := s.recordWithSamples(ctx, wait, input, ready, onSamples)
 	if err != nil {
 		return "", err
 	}
@@ -360,14 +362,11 @@ func matchLanguage(langs []string, language string) (string, error) {
 	return "", fmt.Errorf("model does not support language %q (supported: %s)", language, strings.Join(langs, ", "))
 }
 
-func (s *Recognizer) record(ctx context.Context, wait int, input string) (recording, error) {
-	return s.recordWithSamples(ctx, wait, input, nil)
-}
-
 func (s *Recognizer) recordWithSamples(
 	ctx context.Context,
 	wait int,
 	input string,
+	ready func() error,
 	onSamples func(samples []float32, hasSpeech bool) error,
 ) (recording, error) {
 	capture := s.newCapture(input)
@@ -385,6 +384,13 @@ func (s *Recognizer) recordWithSamples(
 		close(done)
 		_ = capture.Stop()
 		return recording{}, fmt.Errorf("start audio capture: %w", err)
+	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			close(done)
+			_ = capture.Stop()
+			return recording{}, err
+		}
 	}
 
 	var stopOnce sync.Once

@@ -297,7 +297,7 @@ func TestStartTranscribes(t *testing.T) {
 	s, _ := newTestRecognizer(t, capture, eng, nil)
 	s.maxDuration = 50 * time.Millisecond
 
-	text, err := s.Start(context.Background(), models.DefaultModel, 5, "Starship/Matisse", "ru")
+	text, err := s.Start(context.Background(), models.DefaultModel, 5, "Starship/Matisse", "ru", nil)
 	if err != nil {
 		t.Fatalf("Start error = %v", err)
 	}
@@ -323,6 +323,58 @@ func TestStartTranscribes(t *testing.T) {
 	}
 }
 
+func TestStartCallsReadyAfterCaptureStarts(t *testing.T) {
+	capture := &fakeCapture{chunks: []audioChunk{{
+		samples: constantSamples(0.5, 800),
+		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+	}}}
+	eng := &fakeEngine{langs: []string{"ru"}, text: "ok"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	s.maxDuration = 50 * time.Millisecond
+
+	readyCalled := false
+	text, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru", func() error {
+		started, stopped, _ := capture.state()
+		if !started || stopped {
+			t.Fatalf("ready called with capture started=%v stopped=%v", started, stopped)
+		}
+		readyCalled = true
+		return nil
+	})
+	if err != nil || text != "ok" {
+		t.Fatalf("Start = (%q, %v), want ok nil", text, err)
+	}
+	if !readyCalled {
+		t.Fatal("ready was not called")
+	}
+}
+
+func TestStartReadyErrorStopsCapture(t *testing.T) {
+	capture := &fakeCapture{chunks: []audioChunk{{
+		samples: constantSamples(0.5, 800),
+		at:      time.Unix(0, 0).Add(50 * time.Millisecond),
+	}}}
+	eng := &fakeEngine{langs: []string{"ru"}, text: "ok"}
+	s, _ := newTestRecognizer(t, capture, eng, nil)
+	s.maxDuration = 50 * time.Millisecond
+
+	_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error {
+		return nil
+	}, func() error {
+		return errors.New("write output failed")
+	})
+	if err == nil || !strings.Contains(err.Error(), "write output failed") {
+		t.Fatalf("err = %v, want write output failed", err)
+	}
+	started, stopped, stopCalls := capture.state()
+	if !started || !stopped || stopCalls != 1 {
+		t.Fatalf("capture state started=%v stopped=%v stopCalls=%d", started, stopped, stopCalls)
+	}
+	if !eng.freed {
+		t.Fatal("engine was not freed")
+	}
+}
+
 func TestStartLanguageSelection(t *testing.T) {
 	t.Run("explicit supported language", func(t *testing.T) {
 		capture := &fakeCapture{chunks: []audioChunk{{
@@ -332,7 +384,7 @@ func TestStartLanguageSelection(t *testing.T) {
 		eng := &fakeEngine{langs: []string{"en", "ru"}, text: "ok"}
 		s, _ := newTestRecognizer(t, capture, eng, nil)
 		s.maxDuration = 50 * time.Millisecond
-		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "RU"); err != nil {
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "RU", nil); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if got := eng.callLanguages(); len(got) != 1 || got[0] != "ru" {
@@ -344,7 +396,7 @@ func TestStartLanguageSelection(t *testing.T) {
 		capture := &fakeCapture{}
 		eng := &fakeEngine{langs: []string{"en"}}
 		s, _ := newTestRecognizer(t, capture, eng, nil)
-		_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
+		_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru", nil)
 		if err == nil || !contains(err.Error(), "does not support language") {
 			t.Fatalf("err = %v", err)
 		}
@@ -362,7 +414,7 @@ func TestStartLanguageSelection(t *testing.T) {
 		lid := &fakeLID{language: "en"}
 		s, _ := newTestRecognizer(t, capture, eng, lid)
 		s.maxDuration = 50 * time.Millisecond
-		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "auto"); err != nil {
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "auto", nil); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if got := eng.callLanguages(); len(got) != 1 || got[0] != "en" {
@@ -381,7 +433,7 @@ func TestStartLanguageSelection(t *testing.T) {
 		eng := &fakeEngine{langs: []string{"ru"}, text: "ok"}
 		s, _ := newTestRecognizer(t, capture, eng, nil)
 		s.maxDuration = 50 * time.Millisecond
-		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", ""); err != nil {
+		if _, err := s.Start(context.Background(), models.DefaultModel, 5, "", "", nil); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if got := eng.callLanguages(); len(got) != 1 || got[0] != "ru" {
@@ -399,7 +451,7 @@ func TestStartSilenceReturnsEmptyWithoutTranscribing(t *testing.T) {
 	s, _ := newTestRecognizer(t, capture, eng, nil)
 	s.maxDuration = 100 * time.Millisecond
 
-	text, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
+	text, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru", nil)
 	if err != nil {
 		t.Fatalf("Start error = %v", err)
 	}
@@ -424,7 +476,7 @@ func TestStartStopsAfterWaitSilence(t *testing.T) {
 	eng := &fakeEngine{langs: []string{"ru"}, text: "done"}
 	s, _ := newTestRecognizer(t, capture, eng, nil)
 
-	text, err := s.Start(context.Background(), models.DefaultModel, 1, "", "ru")
+	text, err := s.Start(context.Background(), models.DefaultModel, 1, "", "ru", nil)
 	if err != nil {
 		t.Fatalf("Start error = %v", err)
 	}
@@ -450,7 +502,7 @@ func TestStartContextCanceledDuringRecording(t *testing.T) {
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
+		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru", nil)
 		resultCh <- result{text: text, err: err}
 	}()
 
@@ -497,7 +549,7 @@ func TestStartStopRequestedTranscribes(t *testing.T) {
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
+		text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru", nil)
 		resultCh <- result{text: text, err: err}
 	}()
 
@@ -529,7 +581,7 @@ func TestStartCaptureStartError(t *testing.T) {
 	capture := &fakeCapture{startErr: errors.New("no microphone")}
 	eng := &fakeEngine{langs: []string{"ru"}}
 	s, _ := newTestRecognizer(t, capture, eng, nil)
-	_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru")
+	_, err := s.Start(context.Background(), models.DefaultModel, 5, "", "ru", nil)
 	if err == nil || !contains(err.Error(), "start audio capture") || !contains(err.Error(), "no microphone") {
 		t.Fatalf("Start error = %v", err)
 	}
@@ -546,10 +598,10 @@ func TestStartMissingModelAndNegativeWait(t *testing.T) {
 	capture := &fakeCapture{}
 	eng := &fakeEngine{langs: []string{"ru"}}
 	s, _ := newTestRecognizer(t, capture, eng, nil)
-	if _, err := s.Start(context.Background(), "missing", 5, "", "ru"); err == nil || !contains(err.Error(), "not found") {
+	if _, err := s.Start(context.Background(), "missing", 5, "", "ru", nil); err == nil || !contains(err.Error(), "not found") {
 		t.Fatalf("missing model err = %v", err)
 	}
-	if _, err := s.Start(context.Background(), models.DefaultModel, -1, "", "ru"); err == nil || !contains(err.Error(), "wait") {
+	if _, err := s.Start(context.Background(), models.DefaultModel, -1, "", "ru", nil); err == nil || !contains(err.Error(), "wait") {
 		t.Fatalf("negative wait err = %v", err)
 	}
 }
@@ -560,7 +612,7 @@ func TestStartPreCanceledContext(t *testing.T) {
 	s, _ := newTestRecognizer(t, capture, eng, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.Start(ctx, models.DefaultModel, 5, "", "ru"); !errors.Is(err, context.Canceled) {
+	if _, err := s.Start(ctx, models.DefaultModel, 5, "", "ru", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Start err = %v, want context.Canceled", err)
 	}
 	if started, stopped, _ := capture.state(); started || stopped {
@@ -574,7 +626,7 @@ func TestStartStopRequestedBeforeContext(t *testing.T) {
 	s, _ := newTestRecognizer(t, capture, eng, nil)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(ErrStopRequested)
-	text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru")
+	text, err := s.Start(ctx, models.DefaultModel, 5, "", "ru", nil)
 	if err != nil || text != "" {
 		t.Fatalf("Start = (%q, %v), want empty nil", text, err)
 	}
@@ -606,7 +658,7 @@ func TestStartStreamEmitsSegmentsWhileRecording(t *testing.T) {
 		text, err := s.StartStream(ctx, models.DefaultModel, 1, "", "ru", func(text string) error {
 			sinkCh <- text
 			return nil
-		})
+		}, nil)
 		resultCh <- result{text, err}
 	}()
 
@@ -711,7 +763,7 @@ func TestStartStreamAutoDetectsLanguage(t *testing.T) {
 		defer mu.Unlock()
 		segments = append(segments, text)
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("StartStream error = %v", err)
 	}
@@ -749,7 +801,7 @@ func TestStartStreamErrors(t *testing.T) {
 		s.maxDuration = 50 * time.Millisecond
 		_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error {
 			return errors.New("write failed")
-		})
+		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "write failed") {
 			t.Fatalf("err = %v, want write failed", err)
 		}
@@ -768,7 +820,7 @@ func TestStartStreamErrors(t *testing.T) {
 		eng.streamFactory = func(string) (tinyasr.SegmentStream, error) { return stream, nil }
 		s, _ := newTestRecognizer(t, capture, eng, nil)
 		s.maxDuration = 50 * time.Millisecond
-		_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error { return nil })
+		_, err := s.StartStream(context.Background(), models.DefaultModel, 1, "", "ru", func(string) error { return nil }, nil)
 		if err == nil || !strings.Contains(err.Error(), "decode failed") {
 			t.Fatalf("err = %v, want decode failed", err)
 		}

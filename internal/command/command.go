@@ -33,10 +33,11 @@ type Recognizer interface {
 	// seconds of silence or when ctx is canceled with stt.ErrStopRequested. An
 	// empty input selects the default input device. Language is a speech
 	// language hint; empty or "auto" selects automatic language handling.
-	Start(ctx context.Context, model string, wait int, input string, language string) (string, error)
+	// ready is called once audio capture has started.
+	Start(ctx context.Context, model string, wait int, input string, language string, ready func() error) (string, error)
 	// StartStream is like Start but prints recognized segments through sink as
 	// they become available while recording.
-	StartStream(ctx context.Context, model string, wait int, input string, language string, sink stt.SegmentSink) (string, error)
+	StartStream(ctx context.Context, model string, wait int, input string, language string, sink stt.SegmentSink, ready func() error) (string, error)
 }
 
 // Typist pastes recognized text into the window that currently has keyboard
@@ -250,16 +251,18 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 	}()
 	recordCtx := session.Context()
 
-	if _, err := fmt.Fprintln(output, listen, fmt.Sprintf("(waiting for %d seconds of silence to stop)", cfg.Wait)); err != nil {
-		return fmt.Errorf("write output: %w", err)
-	}
-
 	stopWatch := context.AfterFunc(ctx, func() {
 		cancelRun(stt.ErrStopRequested)
 	})
+	ready := func() error {
+		if _, err := fmt.Fprintln(output, listen, fmt.Sprintf("(waiting for %d seconds of silence to stop)", cfg.Wait)); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
+		return nil
+	}
 	streamed := false
 	recognize := func() (string, error) {
-		return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, input, language)
+		return cmd.deps.Recognizer.Start(recordCtx, cfg.Model, cfg.Wait, input, language, ready)
 	}
 	if cfg.Stream {
 		recognize = func() (string, error) {
@@ -273,7 +276,7 @@ func (cmd *command) runRecognize(ctx context.Context, cfg recognizeConfig, outpu
 				}
 				streamed = true
 				return nil
-			})
+			}, ready)
 		}
 	}
 	out, err := cmd.recognizePrepared(prepareCtx, input, recognize)
