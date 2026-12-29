@@ -62,12 +62,25 @@ mix/cuts. Defaults:
 |---|---|---|
 | `EXP_DIR` | `train/exp/en-ru-uk` | new/empty experiment directory |
 | `GPUS` | `0` | `CUDA_VISIBLE_DEVICES` list |
+| `INIT_CKPT` | `data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors` | initial float checkpoint path |
 | `START_STEP` | `1000` | initial step loaded from `INIT_CKPT` |
-| `END_STEP` | `6000` | final training step |
-| `COOLDOWN_STEPS` | `1500` | linear LR cooldown tail |
-| `LR_SCALE` | `0.30` | scale of the base LR |
+| `END_STEP` | `1200` | final training step |
+| `COOLDOWN_STEPS` | `100` | linear LR cooldown tail |
+| `LR_SCALE` | `0.005` | scale of the base LR |
 | `MAX_DURATION` | `300` | max audio seconds per batch |
-| `SAVE_EVERY` | `500` | checkpoint interval (must be >= 100) |
+| `SAVE_EVERY` | `100` | checkpoint interval (must be >= 100) |
+
+The defaults are the working low-LR schedule for this ~7 h mix: 100 steps at
+constant LR (`checkpoint-1100.pt`) improved held-out test WER. Earlier 6000-step
+runs at `LR_SCALE=0.30` collapsed generalization. After fine-tuning, export with
+`all=8` for best quality or run a short QAT phase for a compact 4-bit model:
+
+```bash
+# QAT from a fine-tuned float checkpoint (select the first checkpoint, e.g. step 1100+100)
+task train:finetune INIT_CKPT="$PWD/train/exp/en-ru-uk-tune2/checkpoint-1100.pt" \
+  EXP_DIR="$PWD/train/exp/en-ru-uk-qat" START_STEP=1100 END_STEP=1300 \
+  COOLDOWN_STEPS=100 LR_SCALE=0.005 SAVE_EVERY=100 CLI_ARGS=--qat
+```
 
 `EXP_DIR` must be empty or absent: `run.py` initializes from the float32
 `model.safetensors` with a fresh optimizer state and does not resume optimizer

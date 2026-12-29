@@ -11,11 +11,12 @@ vars:
   DRY_RUN: ""
   GPUS: "0"
   START_STEP: "1000"
-  END_STEP: "6000"
-  COOLDOWN_STEPS: "1500"
-  LR_SCALE: "0.30"
+  END_STEP: "1200"
+  COOLDOWN_STEPS: "100"
+  LR_SCALE: "0.005"
   MAX_DURATION: "300"
-  SAVE_EVERY: "500"
+  SAVE_EVERY: "100"
+  INIT_CKPT: "data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors"
 
 tasks:
   sync:
@@ -85,7 +86,7 @@ tasks:
     dir: "{{.TRAIN_DIR}}"
     deps: [sync]
     preconditions:
-      - sh: test -f data/tinyasr/train/run.py && test -f data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors && test -d data/icefall/icefall
+      - sh: test -f data/tinyasr/train/run.py && test -f {{.INIT_CKPT | quote}} && test -d data/icefall/icefall
         msg: Run task train:all first to download the TinyASR kit and icefall
       - sh: test -f data/mix.json && test -f data/cuts/valid.jsonl.gz
         msg: Run task train:prepare train:cuts first to build the training mix
@@ -95,7 +96,7 @@ tasks:
         --icefall-root data/icefall
         --config recipes/zipformer_tdt.json
         --exp-dir {{.EXP_DIR | quote}}
-        --init data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors
+        --init {{.INIT_CKPT | quote}}
         --tok-dir data/tinyasr/checkpoints/float32/en-ru-uk/tokenizer
         --mix data/mix.json
         --dev data/cuts/valid.jsonl.gz
