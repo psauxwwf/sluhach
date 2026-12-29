@@ -24,8 +24,12 @@ Python 3.13 via `train/.python-version`.
 ## Commands
 
 ```bash
-# Full pipeline: uv sync + download + normalize/manifests + cuts/mix
+# Full pipeline: download + prepare + cuts + fine-tune + export 8-bit
+# + QAT + export 4-bit + benchmark on held-out test
 task train:all
+
+# Data-only pipeline: uv sync + download + normalize/manifests + cuts/mix
+task train:data
 
 # Individual stages
 task train:sync
@@ -34,6 +38,11 @@ task train:download:datasets
 task train:download:tinyasr
 task train:prepare
 task train:cuts
+task train:finetune   # low-LR 100-step constant-LR phase + cooldown
+task train:export     # 8-bit all=8 -> train/exp/en-ru-uk/en-ru-uk.tzf(.gz)
+task train:qat        # QAT from checkpoint-1100.pt -> train/exp/en-ru-uk-qat
+task train:export:qat # 4-bit all=4g64,join=8,dec=8,embed=8 -> en-ru-uk-4bit.tzf(.gz)
+task train:benchmark  # original vs 8-bit vs 4-bit on held-out test cuts
 
 # Override the default duration-based sampling emphasis (2x Podlodka, 1x CS-FLEURS)
 task train:cuts PODLODKA_EMPHASIS=3.0 CS_FLEURS_EMPHASIS=1.0
@@ -41,16 +50,27 @@ task train:cuts PODLODKA_EMPHASIS=3.0 CS_FLEURS_EMPHASIS=1.0
 # Print the exact trainer command without creating the experiment directory
 task train:finetune DRY_RUN=1
 
-# Fine-tune the en-ru-uk Zipformer + TDT/LSTM checkpoint
-task train:finetune
-
-# Override schedule/batching or pass extra run.py flags after --
-task train:finetune EXP_DIR="$PWD/train/exp/run2" END_STEP=3000 COOLDOWN_STEPS=500
+# Override schedule/batching or pass extra run.py flags
+task train:finetune EXP_DIR="$PWD/train/exp/run2" START_STEP=0 END_STEP=3000 COOLDOWN_STEPS=500
 task train:finetune -- --partial-init
+
+# Quick benchmark sanity check (first 5 test cuts)
+task train:benchmark BENCH_LIMIT=5
+
+# Remove all training/export/benchmark experiments before a clean rerun
+task train:clean:exp
 
 # Remove generated audio/manifests/cuts/mix (keeps raw downloads and TinyASR kit)
 task train:clean
 ```
+
+The default full pipeline writes:
+
+- fine-tuned float checkpoints: `train/exp/en-ru-uk-tune2/`
+- QAT checkpoints: `train/exp/en-ru-uk-qat/`
+- runtime models: `train/exp/en-ru-uk/en-ru-uk.tzf(.gz)` (8-bit) and
+  `train/exp/en-ru-uk/en-ru-uk-4bit.tzf(.gz)` (4-bit QAT)
+- benchmark results: `train/exp/benchmark/final.json`
 
 ## Fine-tuning
 
@@ -60,7 +80,7 @@ mix/cuts. Defaults:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EXP_DIR` | `train/exp/en-ru-uk` | new/empty experiment directory |
+| `EXP_DIR` | `train/exp/en-ru-uk-tune2` | new/empty fine-tuning experiment directory |
 | `GPUS` | `0` | `CUDA_VISIBLE_DEVICES` list |
 | `INIT_CKPT` | `data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors` | initial float checkpoint path |
 | `START_STEP` | `1000` | initial step loaded from `INIT_CKPT` |
@@ -69,23 +89,33 @@ mix/cuts. Defaults:
 | `LR_SCALE` | `0.005` | scale of the base LR |
 | `MAX_DURATION` | `300` | max audio seconds per batch |
 | `SAVE_EVERY` | `100` | checkpoint interval (must be >= 100) |
+| `TUNE_CHECKPOINT_STEP` | `1100` | tuned checkpoint exported as the primary 8-bit model |
+| `QAT_DIR` | `train/exp/en-ru-uk-qat` | QAT experiment directory |
+| `MODEL_DIR` | `train/exp/en-ru-uk` | exported runtime model directory |
+| `QAT_START_STEP` | `1100` | QAT starts from the tuned checkpoint |
+| `QAT_END_STEP` | `1300` | final QAT step |
+| `QAT_COOLDOWN_STEPS` | `100` | QAT cooldown tail |
+| `QAT_LR_SCALE` | `0.005` | QAT LR scale |
+| `QAT_CHECKPOINT_STEP` | `1200` | QAT checkpoint exported as the 4-bit model |
+| `BENCH_DIR` | `train/exp/benchmark` | benchmark outputs directory |
+| `BENCH_LIMIT` | empty (all cuts) | optional limit for quick benchmark runs |
 
 The defaults are the working low-LR schedule for this ~7 h mix: 100 steps at
-constant LR (`checkpoint-1100.pt`) improved held-out test WER. Earlier 6000-step
-runs at `LR_SCALE=0.30` collapsed generalization. After fine-tuning, export with
-`all=8` for best quality or run a short QAT phase for a compact 4-bit model:
+constant LR (`checkpoint-1100.pt`, produced between `START_STEP=1000` and the
+cooldown start `1100`, then cooldown `1100->1200`) improved held-out test WER.
+Earlier 6000-step runs at `LR_SCALE=0.30` collapsed generalization. The
+pipeline then exports `checkpoint-1100.pt` with `all=8`, runs QAT from it
+(`START_STEP=1100`, `END_STEP=1300`, `COOLDOWN_STEPS=100`, `--qat`), exports
+QAT `checkpoint-1200.pt` with `all=4g64,join=8,dec=8,embed=8`, and benchmarks
+the original release model against both exports on `data/cuts/test.jsonl.gz`.
 
-```bash
-# QAT from a fine-tuned float checkpoint (select the first checkpoint, e.g. step 1100+100)
-task train:finetune INIT_CKPT="$PWD/train/exp/en-ru-uk-tune2/checkpoint-1100.pt" \
-  EXP_DIR="$PWD/train/exp/en-ru-uk-qat" START_STEP=1100 END_STEP=1300 \
-  COOLDOWN_STEPS=100 LR_SCALE=0.005 SAVE_EVERY=100 CLI_ARGS=--qat
-```
-
-`EXP_DIR` must be empty or absent: `run.py` initializes from the float32
-`model.safetensors` with a fresh optimizer state and does not resume optimizer
-state. Checkpoints, `best-*` models and TensorBoard logs are written under
-`EXP_DIR` (ignored by Git).
+`EXP_DIR` and `QAT_DIR` must be empty or absent: `run.py` initializes from the
+float32 `model.safetensors` (or the tuned checkpoint for QAT) with a fresh
+optimizer state and does not resume optimizer state. Use
+`task train:clean:exp` before rerunning `task train:all` if the default
+experiment directories already contain checkpoints. Checkpoints, `best-*`
+models and TensorBoard logs are written under `EXP_DIR`/`QAT_DIR` (ignored by
+Git).
 
 The environment is Linux x86_64 with an NVIDIA GPU (tested on RTX 5060 Ti
 16 GB): PyTorch `2.15.0+cu132`, torchaudio `2.11.1+cu132`, k2
@@ -95,18 +125,21 @@ The environment is Linux x86_64 with an NVIDIA GPU (tested on RTX 5060 Ti
 `icefall` is used from the pinned `data/icefall` checkout via
 `--icefall-root` (no pip install).
 
-Two local compatibility details are handled by `scripts/download_data.py`:
-the pinned TinyASR `zipformer_v9a/train.py` is patched to add its missing
-`import os`, and `recipes/zipformer_tdt.json` mirrors the upstream recipe with
-`tdt-budget` lowered from `6e8` to `2.5e8` logits so TDT loss fits a 16 GB GPU
+Local compatibility details are handled by `scripts/download_data.py`: the
+pinned TinyASR `zipformer_v9a/train.py` and `support/export_tzf.py` get their
+missing `import os`, `checkpoint.py` loads checkpoints with
+`weights_only=False`, and `recipes/zipformer_tdt.json` mirrors the upstream
+recipe with `tdt-budget` lowered from `6e8` to `2.5e8` logits so TDT loss fits a 16 GB GPU
 (peak about 9.8 GB at `MAX_DURATION=300`). Raise `tdt-budget` on larger GPUs or
 lower `MAX_DURATION` if you hit OOM. `lhotse` is pinned `<2` because Lhotse 2.0
 rejects `DynamicBucketingSampler.state_dict()` on the eager cuts used by the
 trainer.
 
-For checkpoint averaging, QAT and export to `.tzf.gz`, follow the last section
-of `data/tinyasr/train/README.md` (`checkpoint.py`, `support/export_tzf2.py`
-for Zipformer models).
+`task train:benchmark` links `third_party/tinyasr/lib/libtinyasr.so` (via the
+root `tinyasr:shared` task) and runs `scripts/benchmark.py` with the C API;
+results are printed as WER/CER/RTF and saved as JSON. For manual checkpoint
+averaging, follow the last section of `data/tinyasr/train/README.md`
+(`checkpoint.py`, `support/export_tzf2.py` for Zipformer models).
 
 ## Pipeline
 

@@ -147,3 +147,14 @@ tasks:
       - cargo build --release --features c-api --manifest-path "{{.TINYASR_SRC}}/Cargo.toml"
       - mkdir -p "{{.TINYASR_LIB}}"
       - cp "{{.TINYASR_SRC}}/target/release/libtinyasr.a" "{{.TINYASR_LIB}}/libtinyasr.a"
+
+  tinyasr:shared:
+    desc: Link libtinyasr.so from the static library for Python benchmarks
+    deps: [tinyasr:lib]
+    status:
+      - test -f "{{.TINYASR_LIB}}/libtinyasr.so"
+    cmds:
+      - >
+        cc -shared -o "{{.TINYASR_LIB}}/libtinyasr.so"
+        -Wl,--whole-archive "{{.TINYASR_LIB}}/libtinyasr.a" -Wl,--no-whole-archive
+        -lpthread -ldl -lm

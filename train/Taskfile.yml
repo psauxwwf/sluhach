@@ -7,7 +7,10 @@ vars:
   PYTHON: "uv run python"
   PODLODKA_EMPHASIS: 2.0
   CS_FLEURS_EMPHASIS: 1.0
-  EXP_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk"
+  EXP_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk-tune2"
+  QAT_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk-qat"
+  MODEL_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk"
+  BENCH_DIR: "{{.TRAIN_DIR}}/exp/benchmark"
   DRY_RUN: ""
   GPUS: "0"
   START_STEP: "1000"
@@ -17,6 +20,30 @@ vars:
   MAX_DURATION: "300"
   SAVE_EVERY: "100"
   INIT_CKPT: "data/tinyasr/checkpoints/float32/en-ru-uk/model.safetensors"
+  TOK_DIR: "data/tinyasr/checkpoints/float32/en-ru-uk/tokenizer"
+  LANGS: "en,ru,uk"
+  TUNE_CHECKPOINT_STEP: "1100"
+  TUNE_CKPT: "{{.EXP_DIR}}/checkpoint-{{.TUNE_CHECKPOINT_STEP}}.pt"
+  QAT_START_STEP: "1100"
+  QAT_END_STEP: "1300"
+  QAT_COOLDOWN_STEPS: "100"
+  QAT_LR_SCALE: "0.005"
+  QAT_SAVE_EVERY: "100"
+  QAT_CHECKPOINT_STEP: "1200"
+  QAT_CKPT: "{{.QAT_DIR}}/checkpoint-{{.QAT_CHECKPOINT_STEP}}.pt"
+  FLOAT_SCHEME: "all=8"
+  QAT_SCHEME: "all=4g64,join=8,dec=8,embed=8"
+  FLOAT_MODEL: "{{.MODEL_DIR}}/en-ru-uk.tzf"
+  QAT_MODEL: "{{.MODEL_DIR}}/en-ru-uk-4bit.tzf"
+  BENCH_LIB: "{{.ROOT_DIR}}/third_party/tinyasr/lib/libtinyasr.so"
+  BENCH_VAD_GZ: "{{.ROOT_DIR}}/third_party/tinyasr/src/models/silero_vad.onnx.gz"
+  BENCH_VAD: "{{.BENCH_DIR}}/silero_vad.onnx"
+  ORIGINAL_MODEL_GZ: "{{.ROOT_DIR}}/third_party/tinyasr/src/models/en-ru-uk.tzf.gz"
+  ORIGINAL_MODEL: "{{.BENCH_DIR}}/original.tzf"
+  BENCH_CUTS: "data/cuts/test.jsonl.gz"
+  BENCH_LIMIT: ""
+  BENCH_THREADS: "4"
+  CLI_ARGS: ""
 
 tasks:
   sync:
@@ -74,7 +101,7 @@ tasks:
         --podlodka-emphasis {{.PODLODKA_EMPHASIS}}
         --cs-fleurs-emphasis {{.CS_FLEURS_EMPHASIS}}
 
-  all:
+  data:
     desc: Download, prepare, and build cuts for the TinyASR training mix
     cmds:
       - task: download
@@ -97,10 +124,10 @@ tasks:
         --config recipes/zipformer_tdt.json
         --exp-dir {{.EXP_DIR | quote}}
         --init {{.INIT_CKPT | quote}}
-        --tok-dir data/tinyasr/checkpoints/float32/en-ru-uk/tokenizer
+        --tok-dir {{.TOK_DIR | quote}}
         --mix data/mix.json
         --dev data/cuts/valid.jsonl.gz
-        --langs en,ru,uk
+        --langs {{.LANGS}}
         --gpus {{.GPUS | quote}}
         --start-step {{.START_STEP}}
         --end-step {{.END_STEP}}
@@ -111,8 +138,107 @@ tasks:
         {{if .DRY_RUN}}--dry-run{{end}}
         {{.CLI_ARGS}}
 
+  export:
+    desc: Export the tuned checkpoint as an 8-bit runtime model (.tzf and .tzf.gz)
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    env:
+      V5_LANGS: "{{.LANGS}}"
+    preconditions:
+      - sh: test -f {{.TUNE_CKPT | quote}}
+        msg: Run task train:finetune first to produce the tuned checkpoint
+      - sh: test -f data/tinyasr/train/support/export_tzf2.py
+        msg: Run task train:all first to download the TinyASR kit
+    cmds:
+      - mkdir -p {{.MODEL_DIR | quote}}
+      - >-
+        {{.PYTHON}} data/tinyasr/train/support/export_tzf2.py
+        {{.TUNE_CKPT | quote}}
+        {{.TOK_DIR | quote}}
+        {{.FLOAT_MODEL | quote}}
+        {{.FLOAT_SCHEME | quote}}
+      - gzip -9 -n -k -f {{.FLOAT_MODEL | quote}}
+
+  qat:
+    desc: Run QAT fine-tuning from the tuned checkpoint
+    cmds:
+      - task: finetune
+        vars:
+          EXP_DIR: "{{.QAT_DIR}}"
+          INIT_CKPT: "{{.TUNE_CKPT}}"
+          START_STEP: "{{.QAT_START_STEP}}"
+          END_STEP: "{{.QAT_END_STEP}}"
+          COOLDOWN_STEPS: "{{.QAT_COOLDOWN_STEPS}}"
+          LR_SCALE: "{{.QAT_LR_SCALE}}"
+          SAVE_EVERY: "{{.QAT_SAVE_EVERY}}"
+          CLI_ARGS: "--qat"
+
+  export:qat:
+    desc: Export the QAT checkpoint as a compact 4-bit runtime model (.tzf and .tzf.gz)
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    env:
+      V5_LANGS: "{{.LANGS}}"
+    preconditions:
+      - sh: test -f {{.QAT_CKPT | quote}}
+        msg: Run task train:qat first to produce the QAT checkpoint
+      - sh: test -f data/tinyasr/train/support/export_tzf2.py
+        msg: Run task train:all first to download the TinyASR kit
+    cmds:
+      - mkdir -p {{.MODEL_DIR | quote}}
+      - >-
+        {{.PYTHON}} data/tinyasr/train/support/export_tzf2.py
+        {{.QAT_CKPT | quote}}
+        {{.TOK_DIR | quote}}
+        {{.QAT_MODEL | quote}}
+        {{.QAT_SCHEME | quote}}
+      - gzip -9 -n -k -f {{.QAT_MODEL | quote}}
+
+  benchmark:
+    desc: Benchmark original, 8-bit, and 4-bit models on held-out test cuts
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    preconditions:
+      - sh: test -f data/cuts/test.jsonl.gz
+        msg: Run task train:cuts first to build held-out test cuts
+      - sh: test -f {{.FLOAT_MODEL | quote}}
+        msg: Run task train:export first to export the 8-bit model
+      - sh: test -f {{.QAT_MODEL | quote}}
+        msg: Run task train:export:qat first to export the 4-bit model
+    cmds:
+      - task -d "{{.ROOT_DIR}}" tinyasr:shared
+      - mkdir -p {{.BENCH_DIR | quote}}
+      - gzip -dc {{.BENCH_VAD_GZ | quote}} > {{.BENCH_VAD | quote}}
+      - gzip -dc {{.ORIGINAL_MODEL_GZ | quote}} > {{.ORIGINAL_MODEL | quote}}
+      - >-
+        {{.PYTHON}} scripts/benchmark.py
+        --lib {{.BENCH_LIB | quote}}
+        --vad {{.BENCH_VAD | quote}}
+        --cuts {{.BENCH_CUTS | quote}}
+        --threads {{.BENCH_THREADS}}
+        --model "original={{.ORIGINAL_MODEL}}"
+        --model "en-ru-uk-8bit={{.FLOAT_MODEL}}"
+        --model "en-ru-uk-4bit={{.QAT_MODEL}}"
+        --json "{{.BENCH_DIR}}/final.json"
+        {{if .BENCH_LIMIT}}--limit {{.BENCH_LIMIT}}{{end}}
+
+  all:
+    desc: Download, prepare, fine-tune, export, QAT, and benchmark the en-ru-uk model
+    cmds:
+      - task: data
+      - task: finetune
+      - task: export
+      - task: qat
+      - task: export:qat
+      - task: benchmark
+
   clean:
     desc: Remove generated audio, manifests, cuts, and the mix file
     dir: "{{.TRAIN_DIR}}"
     cmds:
       - rm -rf data/audio data/manifests data/cuts data/mix.json
+
+  clean:exp:
+    desc: Remove training, QAT, exported models, and benchmark artifacts
+    cmds:
+      - rm -rf {{.EXP_DIR | quote}} {{.QAT_DIR | quote}} {{.MODEL_DIR | quote}} {{.BENCH_DIR | quote}}
