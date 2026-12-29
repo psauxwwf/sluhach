@@ -11,6 +11,12 @@ fine-tuning mix and fine-tuning TinyASR `en-ru-uk`:
   `0cdbf166c5517ae4b6eb1c54248522eedec53017`) — Russian/English code-switched
   speech (`xtts/train` for training, `read/test` held out for evaluation).
   Licensed CC-BY-NC-4.0.
+- **Synthetic Russian IT-term speech** (`scripts/make_synthetic.py`) — generated
+  locally with `piper-tts` (installed in `train/.venv` via `uv`) and the
+  `ru_RU-{irina,dmitri,denis,ruslan}-medium` voices from `rhasspy/piper-voices`
+  (pinned revision, cached under `data/piper/voices/`). Spoken input uses
+  Russian transliterations (e.g. «докер», «эс эс эйч») while transcript labels
+  keep the original Latin spelling (`Docker`, `SSH`) across ~81 IT terms.
 - **TinyASR training kit, upstream `icefall`, and `en-ru-uk` float32 checkpoint**
   (`TelegramMessenger/TinyASR`, revision
   `7a22af6ecb5b28aab96afb92be6b528b079a4d7d`; `k2-fsa/icefall`, revision
@@ -37,6 +43,7 @@ task train:download
 task train:download:datasets
 task train:download:tinyasr
 task train:prepare
+task train:synthetic # Piper TTS IT-term clips -> data/manifests/train_synthetic_it.jsonl
 task train:cuts
 task train:finetune   # low-LR 100-step constant-LR phase + cooldown
 task train:export     # 8-bit all=8 -> train/exp/en-ru-uk/en-ru-uk.tzf(.gz)
@@ -44,8 +51,12 @@ task train:qat        # QAT from checkpoint-1100.pt -> train/exp/en-ru-uk-qat
 task train:export:qat # 4-bit all=4g64,join=8,dec=8,embed=8 -> en-ru-uk-4bit.tzf(.gz)
 task train:benchmark  # original vs 8-bit vs 4-bit on held-out test cuts
 
-# Override the default duration-based sampling emphasis (2x Podlodka, 1x CS-FLEURS)
-task train:cuts PODLODKA_EMPHASIS=3.0 CS_FLEURS_EMPHASIS=1.0
+# Override the default duration-based sampling emphasis
+# (2x Podlodka, 1x CS-FLEURS, 0.5x synthetic IT speech)
+task train:cuts PODLODKA_EMPHASIS=3.0 CS_FLEURS_EMPHASIS=1.0 SYNTHETIC_EMPHASIS=0.5
+
+# Regenerate synthetic clips with a different size/seed
+task train:synthetic SYNTHETIC_UTTERANCES=2000 SYNTHETIC_ARGS="--force --seed 42"
 
 # Print the exact trainer command without creating the experiment directory
 task train:finetune DRY_RUN=1
@@ -121,7 +132,9 @@ The environment is Linux x86_64 with an NVIDIA GPU (tested on RTX 5060 Ti
 16 GB): PyTorch `2.15.0+cu132`, torchaudio `2.11.1+cu132`, k2
 `1.24.4.dev20261125+cuda13.2.torch2.15.0` (cp313 wheel),
 `numba`/`numba-cuda[cu13]` for the TDT kernel, plus `safetensors`,
-`sentencepiece`, `tensorboard`, `kaldialign`, `pypinyin` and `lhotse<2`.
+`sentencepiece`, `tensorboard`, `kaldialign`, `pypinyin`, `lhotse<2` and
+`piper-tts` for synthetic speech; the latter runs entirely from the project
+(`train/.venv` + bundled espeak-ng data + voices in `data/piper/voices/`).
 `icefall` is used from the pinned `data/icefall` checkout via
 `--icefall-root` (no pip install).
 
@@ -158,7 +171,11 @@ averaging, follow the last section of `data/tinyasr/train/README.md`
    - writes JSONL manifests with paths relative to `data/manifests/` and
      deterministic CS-FLEURS validation split grouped by source sentence
      (about 5% of source groups).
-3. `scripts/make_cuts.py` invokes the pinned
+3. `scripts/make_synthetic.py` downloads the pinned Piper voices into
+   `data/piper/voices/`, synthesizes 1500 Russian IT-term utterances across four
+   speakers, resamples them to 16 kHz mono WAV under
+   `data/audio/synthetic_it/`, and writes `data/manifests/train_synthetic_it.jsonl`.
+4. `scripts/make_cuts.py` invokes the pinned
    `data/tinyasr/train/prepare_cuts.py` for every manifest, builds gzip Lhotse
    cuts under `data/cuts/`, and writes `data/mix.json` with weights proportional
    to each source's duration multiplied by its emphasis.
@@ -169,6 +186,7 @@ averaging, follow the last section of `data/tinyasr/train/README.md`
 |---|---:|---:|
 | `train_podlodka.jsonl` | 84 segments from 67 clips | 0.42 h |
 | `train_cs_fleurs.jsonl` | 2378 clips (1360 source groups) | 6.58 h |
+| `train_synthetic_it.jsonl` | 1500 Piper clips (4 voices, ~81 IT terms) | 1.29 h |
 | `valid.jsonl` (Podlodka validation + held-out CS-FLEURS) | 135 | 0.44 h |
 | `test.jsonl` (Podlodka test + CS-FLEURS read-test) | 361 | 1.05 h |
 
@@ -176,10 +194,11 @@ Per-source manifests are also written as `valid_podlodka.jsonl`,
 `valid_cs_fleurs.jsonl`, `test_podlodka.jsonl`, `test_cs_fleurs.jsonl`; summary
 counts are in `data/manifests/stats.json`.
 
-With defaults (`2.0` Podlodka emphasis, `1.0` CS-FLEURS emphasis),
-`data/mix.json` gives roughly 11.2% of sampled audio to Podlodka and 88.8% to
-CS-FLEURS. The default `valid.jsonl.gz` is used as `--dev`; `test.jsonl.gz` is
-kept out of training and checkpoint selection.
+With defaults (`2.0` Podlodka emphasis, `1.0` CS-FLEURS emphasis, `0.5`
+synthetic emphasis), `data/mix.json` gives roughly 10.3% of sampled audio to
+Podlodka, 81.7% to CS-FLEURS and 8.0% to synthetic IT speech. The default
+`valid.jsonl.gz` is used as `--dev`; `test.jsonl.gz` is kept out of training
+and checkpoint selection.
 
 The downloaded `data/tinyasr/train/README.md` documents the upstream TinyASR
 fine-tuning and export flow (`zipformer_tdt.json` for `en-ru-uk`). This project

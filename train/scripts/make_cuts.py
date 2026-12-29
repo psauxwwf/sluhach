@@ -64,10 +64,24 @@ def main() -> None:
         default=1.0,
         help="sampling emphasis for CS-FLEURS relative to its duration",
     )
+    parser.add_argument(
+        "--synthetic-emphasis",
+        type=float,
+        default=0.5,
+        help="sampling emphasis for synthetic IT-term speech relative to its duration",
+    )
     args = parser.parse_args()
-    if args.podlodka_emphasis < 0 or args.cs_fleurs_emphasis < 0:
+    if (
+        args.podlodka_emphasis < 0
+        or args.cs_fleurs_emphasis < 0
+        or args.synthetic_emphasis < 0
+    ):
         parser.error("emphasis values must be non-negative")
-    if args.podlodka_emphasis == 0 and args.cs_fleurs_emphasis == 0:
+    if (
+        args.podlodka_emphasis == 0
+        and args.cs_fleurs_emphasis == 0
+        and args.synthetic_emphasis == 0
+    ):
         parser.error("at least one emphasis value must be positive")
 
     CUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -75,6 +89,11 @@ def main() -> None:
         "podlodka": build_cuts("train_podlodka.jsonl", "train_podlodka.jsonl.gz"),
         "cs_fleurs": build_cuts("train_cs_fleurs.jsonl", "train_cs_fleurs.jsonl.gz"),
     }
+    synthetic_manifest = MANIFEST_DIR / "train_synthetic_it.jsonl"
+    if synthetic_manifest.exists():
+        train_cuts["synthetic_it"] = build_cuts(
+            "train_synthetic_it.jsonl", "train_synthetic_it.jsonl.gz"
+        )
     valid_cuts = build_cuts("valid.jsonl", "valid.jsonl.gz")
     test_cuts = build_cuts("test.jsonl", "test.jsonl.gz")
 
@@ -84,16 +103,18 @@ def main() -> None:
     summaries["valid"] = summarize(valid_cuts)
     summaries["test"] = summarize(test_cuts)
 
-    podlodka_count, podlodka_hours = summaries["podlodka"]
-    cs_fleurs_count, cs_fleurs_hours = summaries["cs_fleurs"]
-    podlodka_weight = podlodka_hours * args.podlodka_emphasis
-    cs_fleurs_weight = cs_fleurs_hours * args.cs_fleurs_emphasis
-    total_weight = podlodka_weight + cs_fleurs_weight
+    emphases = {
+        "podlodka": args.podlodka_emphasis,
+        "cs_fleurs": args.cs_fleurs_emphasis,
+        "synthetic_it": args.synthetic_emphasis,
+    }
+    weights = {name: summaries[name][1] * emphases[name] for name in train_cuts}
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        parser.error("training mix has zero total weight")
     mix = {
-        str(train_cuts["podlodka"].resolve()): round(podlodka_weight / total_weight, 8),
-        str(train_cuts["cs_fleurs"].resolve()): round(
-            cs_fleurs_weight / total_weight, 8
-        ),
+        str(train_cuts[name].resolve()): round(weight / total_weight, 8)
+        for name, weight in weights.items()
     }
     mix_path = ROOT / "data" / "mix.json"
     mix_path.write_text(
@@ -102,13 +123,11 @@ def main() -> None:
 
     for name, (count, hours) in summaries.items():
         print(f"{name}: {count} cuts, {hours:.2f} h", flush=True)
-    print(
-        "mix: "
-        f"podlodka={mix[str(train_cuts['podlodka'].resolve())]:.3f}, "
-        f"cs_fleurs={mix[str(train_cuts['cs_fleurs'].resolve())]:.3f} "
-        f"({podlodka_count} / {cs_fleurs_count} source cuts)",
-        flush=True,
+    mix_summary = ", ".join(
+        f"{name}={mix[str(train_cuts[name].resolve())]:.3f} ({summaries[name][0]} cuts)"
+        for name in train_cuts
     )
+    print(f"mix: {mix_summary}", flush=True)
 
 
 if __name__ == "__main__":

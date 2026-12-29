@@ -7,6 +7,8 @@ vars:
   PYTHON: "uv run python"
   PODLODKA_EMPHASIS: 2.0
   CS_FLEURS_EMPHASIS: 1.0
+  SYNTHETIC_EMPHASIS: 0.5
+  SYNTHETIC_UTTERANCES: "1500"
   EXP_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk-tune2"
   QAT_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk-qat"
   MODEL_DIR: "{{.TRAIN_DIR}}/exp/en-ru-uk"
@@ -44,6 +46,7 @@ vars:
   BENCH_LIMIT: ""
   BENCH_THREADS: "4"
   CLI_ARGS: ""
+  SYNTHETIC_ARGS: ""
 
 tasks:
   sync:
@@ -85,6 +88,16 @@ tasks:
     cmds:
       - "{{.PYTHON}} scripts/prepare_data.py"
 
+  synthetic:
+    desc: Generate synthetic Russian IT-term speech with Piper TTS
+    dir: "{{.TRAIN_DIR}}"
+    deps: [sync]
+    cmds:
+      - >-
+        {{.PYTHON}} scripts/make_synthetic.py
+        --num-utterances {{.SYNTHETIC_UTTERANCES}}
+        {{.SYNTHETIC_ARGS}}
+
   cuts:
     desc: Build Lhotse cuts and a weighted mix for TinyASR fine-tuning
     dir: "{{.TRAIN_DIR}}"
@@ -92,6 +105,7 @@ tasks:
     preconditions:
       - test -f data/manifests/train_podlodka.jsonl
       - test -f data/manifests/train_cs_fleurs.jsonl
+      - test -f data/manifests/train_synthetic_it.jsonl
       - test -f data/manifests/valid.jsonl
       - test -f data/manifests/test.jsonl
       - test -f data/tinyasr/train/prepare_cuts.py
@@ -100,12 +114,14 @@ tasks:
         {{.PYTHON}} scripts/make_cuts.py
         --podlodka-emphasis {{.PODLODKA_EMPHASIS}}
         --cs-fleurs-emphasis {{.CS_FLEURS_EMPHASIS}}
+        --synthetic-emphasis {{.SYNTHETIC_EMPHASIS}}
 
   data:
-    desc: Download, prepare, and build cuts for the TinyASR training mix
+    desc: Download, prepare, synthesize IT speech, and build cuts for the training mix
     cmds:
       - task: download
       - task: prepare
+      - task: synthetic
       - task: cuts
 
   finetune:

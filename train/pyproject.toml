@@ -12,6 +12,7 @@ dependencies = [
   "numba-cuda[cu13]>=0.30",
   "numpy>=2.0",
   "packaging>=24",
+  "piper-tts>=1.9.3",
   "pyarrow>=18.0",
   "pypinyin==0.50.0",
   "safetensors>=0.8",
